@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
+import { useDialogFocus } from './useDialogFocus';
 import { X } from 'lucide-react';
 
 interface OverlayModalProps {
@@ -16,35 +17,7 @@ export const OverlayModal: React.FC<OverlayModalProps> = ({
   subtitle,
   children,
 }) => {
-  const cardRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      previousFocusRef.current = document.activeElement as HTMLElement | null;
-      const timer = window.setTimeout(() => {
-        const firstInput = cardRef.current?.querySelector<HTMLElement>(
-          'input:not([type="hidden"]), select, button[type="submit"]'
-        );
-        firstInput?.focus();
-      }, 60);
-
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-      };
-      window.addEventListener('keydown', onKeyDown);
-      return () => {
-        window.clearTimeout(timer);
-        window.removeEventListener('keydown', onKeyDown);
-      };
-    }
-
-    // Return focus when closing so no descendant keeps focus while inert
-    if (cardRef.current?.contains(document.activeElement)) {
-      (document.activeElement as HTMLElement).blur();
-      previousFocusRef.current?.focus();
-    }
-  }, [open, onClose]);
+  const cardRef = useDialogFocus(open, onClose);
 
   return (
     <div

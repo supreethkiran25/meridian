@@ -2,34 +2,45 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
+  ArrowUp,
+  ArrowDown,
   ArrowUpRight,
-  Bell,
   CheckCircle2,
   Plus,
+  SlidersHorizontal,
   TrendingDown,
   TrendingUp,
   Upload,
 } from 'lucide-react';
 import { InteractiveLineChart, type LineSeriesPoint } from '../components/charts/InteractiveLineChart';
 import type {
+  AppRoute,
   BudgetCategory,
   CurrencyCode,
+  DashboardWidgetConfig,
   FinancialAccount,
   FinancialGoal,
-  NavTab,
   RecurringBill,
+  SipPlan,
+  SubscriptionItem,
   Transaction,
 } from '../types/finance';
 import {
   computeAccountBalances,
   computeBillStatuses,
   computeBudgetUtilization,
+  computeCashflowForecast,
   computeMonthlySeries,
   computeMonthlyTotals,
   computeSafeToSpend,
   type PortfolioSummary,
 } from '../utils/calculations';
-import { formatDateShort, formatMoney, formatSignedPercent } from '../utils/formatters';
+import {
+  formatDateShort,
+  formatMoney,
+  formatSignedPercent,
+  maskSensitiveAmount,
+} from '../utils/formatters';
 
 interface OverviewViewProps {
   accounts: FinancialAccount[];
@@ -37,22 +48,24 @@ interface OverviewViewProps {
   budgets: BudgetCategory[];
   goals: FinancialGoal[];
   bills: RecurringBill[];
+  subscriptions: SubscriptionItem[];
+  sips: SipPlan[];
   portfolio: PortfolioSummary;
   portfolioXirr: number | null;
   currency: CurrencyCode;
+  privacyMode: boolean;
+  widgets: DashboardWidgetConfig[];
   currentMonthKey: string;
   prevMonthKey: string;
   recentMonthKeys: string[];
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (route: AppRoute) => void;
+  onUpdateWidgets: (next: DashboardWidgetConfig[]) => void;
   onOpenAddTransaction: () => void;
   onOpenImportCsv: () => void;
   onEditTransaction: (tx: Transaction) => void;
-  onOpenTrade: (symbol?: string) => void;
+  onOpenTrade: () => void;
   onMarkBillPaid: (bill: RecurringBill) => void;
-  onOpenAddBill: () => void;
 }
-
-type NetWorthRange = '3M' | '6M' | '1Y';
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
   accounts,
@@ -60,21 +73,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   budgets,
   goals,
   bills,
+  subscriptions,
+  sips,
   portfolio,
   portfolioXirr,
   currency,
+  privacyMode,
+  widgets,
   currentMonthKey,
   prevMonthKey,
   recentMonthKeys,
   onNavigate,
+  onUpdateWidgets,
   onOpenAddTransaction,
   onOpenImportCsv,
   onEditTransaction,
   onOpenTrade,
   onMarkBillPaid,
-  onOpenAddBill,
 }) => {
-  const [range, setRange] = useState<NetWorthRange>('6M');
+  const [customizing, setCustomizing] = useState(false);
+
+  const fmt = (val: number, opts?: { decimals?: number; signed?: boolean }) =>
+    maskSensitiveAmount(formatMoney(val, currency, opts), privacyMode);
 
   const accSummary = useMemo(() => computeAccountBalances(accounts), [accounts]);
   const safeBreakdown = useMemo(
@@ -109,318 +129,354 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     [transactions]
   );
 
+  const forecast30 = useMemo(
+    () =>
+      computeCashflowForecast(
+        accSummary.liquidCash,
+        transactions,
+        bills,
+        subscriptions,
+        sips,
+        accounts,
+        30
+      ),
+    [accSummary.liquidCash, transactions, bills, subscriptions, sips, accounts]
+  );
+
   const netWorthHistory: LineSeriesPoint[] = useMemo(() => {
-    if (transactions.length === 0 && netWorth === 0) {
-      return [];
-    }
+    if (transactions.length === 0 && netWorth === 0) return [];
     const monthlySeries = computeMonthlySeries(transactions, recentMonthKeys);
-    const slice = range === '3M' ? monthlySeries.slice(-3) : monthlySeries;
     let running = netWorth;
     const reversed: LineSeriesPoint[] = [];
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const pt = slice[i];
+    for (let i = monthlySeries.length - 1; i >= 0; i--) {
+      const pt = monthlySeries[i];
       reversed.unshift({
         label: pt.label,
         value: Number(running.toFixed(2)),
         secondaryValue:
-          i === slice.length - 1 ? Number(portfolio.totalMarketValue.toFixed(2)) : undefined,
+          i === monthlySeries.length - 1
+            ? Number(portfolio.totalMarketValue.toFixed(2))
+            : undefined,
       });
       running -= pt.net;
     }
     return reversed;
-  }, [transactions, recentMonthKeys, range, netWorth, portfolio.totalMarketValue]);
+  }, [transactions, recentMonthKeys, netWorth, portfolio.totalMarketValue]);
 
   const incomeDeltaPct =
     prevTotals.income > 0 ? ((currentTotals.income - prevTotals.income) / prevTotals.income) * 100 : 0;
 
+  const isVisible = (id: DashboardWidgetConfig['id']) =>
+    widgets.find((w) => w.id === id)?.visible ?? true;
+
+  const moveWidget = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= widgets.length) return;
+    const copy = [...widgets];
+    const [item] = copy.splice(index, 1);
+    copy.splice(target, 0, item);
+    onUpdateWidgets(copy);
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      {/* Single Featured Liquid Glass Hero */}
-      <section className="networth-hero" aria-label="Net worth summary">
-        <div className="hero-orb-1" aria-hidden="true" />
-        <div className="hero-orb-2" aria-hidden="true" />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => setCustomizing((v) => !v)}
+        >
+          <SlidersHorizontal size={14} aria-hidden="true" />
+          {customizing ? 'Done customizing' : 'Customize widgets'}
+        </button>
+      </div>
 
-        <div className="hero-main">
-          <span className="hero-eyebrow">
-            Net worth ({accounts.length} unified accounts)
-          </span>
-          <h2 className="hero-value tabular">{formatMoney(netWorth, currency)}</h2>
-          <div className="hero-meta-row">
-            <span className="glass-chip tabular">
-              {portfolio.totalDayChange >= 0 ? (
-                <TrendingUp size={14} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <TrendingDown size={14} strokeWidth={1.75} aria-hidden="true" />
-              )}
-              {formatMoney(portfolio.totalDayChange, currency, { signed: true })} (
-              {formatSignedPercent(portfolio.totalDayChangePct)}) today
-            </span>
-            <span className="glass-chip tabular">
-              Safe-to-spend {formatMoney(safeBreakdown.safeToSpend, currency, { decimals: 0 })}
-            </span>
-          </div>
-        </div>
-
-        <div className="hero-right">
-          <div className="hero-splits">
-            <div className="hero-split-item">
-              <span className="hero-split-label">Total assets</span>
-              <span className="hero-split-val tabular">
-                {formatMoney(totalAssets, currency, { decimals: 0 })}
-              </span>
-            </div>
-            <div className="hero-split-item">
-              <span className="hero-split-label">Liabilities</span>
-              <span className="hero-split-val tabular">
-                -{formatMoney(accSummary.totalLiabilities, currency, { decimals: 0 })}
-              </span>
+      {customizing && (
+        <section className="panel" aria-label="Customize overview widgets">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Dashboard widgets</h2>
+              <p className="panel-subtitle">Toggle visibility and reorder sections</p>
             </div>
           </div>
+          <div className="hairline-list">
+            {widgets.map((w, idx) => (
+              <div key={w.id} className="hairline-row">
+                <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: 13.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={w.visible}
+                    onChange={(e) =>
+                      onUpdateWidgets(
+                        widgets.map((item) =>
+                          item.id === w.id ? { ...item, visible: e.target.checked } : item
+                        )
+                      )
+                    }
+                    style={{ width: 16, height: 16, accentColor: 'var(--accent)' }}
+                  />
+                  {w.label}
+                </label>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={idx === 0}
+                    onClick={() => moveWidget(idx, -1)}
+                    aria-label={`Move ${w.label} up`}
+                  >
+                    <ArrowUp size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={idx === widgets.length - 1}
+                    onClick={() => moveWidget(idx, 1)}
+                    aria-label={`Move ${w.label} down`}
+                  >
+                    <ArrowDown size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
-          <div className="hero-actions">
-            <button type="button" className="btn-hero-glass" onClick={onOpenAddTransaction}>
-              <Plus size={16} strokeWidth={2} aria-hidden="true" />
+      {isVisible('networth') && (
+        <section className="networth-summary-bar" aria-label="Net worth summary">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 12.5, color: 'var(--text-2)', fontWeight: 500 }}>
+              Net worth ({accounts.length} accounts · {portfolio.holdings.length} positions)
+            </span>
+            <h2 className="hero-value tabular">{fmt(netWorth)}</h2>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--text-2)' }}>
+              <span className="tabular">Assets {fmt(totalAssets, { decimals: 0 })}</span>
+              <span>·</span>
+              <span className="tabular">Liabilities {fmt(accSummary.totalLiabilities, { decimals: 0 })}</span>
+              <span>·</span>
+              <span className="tabular">
+                Market today {fmt(portfolio.totalDayChange, { signed: true })} (
+                {formatSignedPercent(portfolio.totalDayChangePct)})
+              </span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAddTransaction}>
+              <Plus size={14} aria-hidden="true" />
               Add transaction
             </button>
-            <button type="button" className="btn-hero-secondary" onClick={onOpenImportCsv}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenImportCsv}>
               <Upload size={14} aria-hidden="true" />
               Import CSV
             </button>
-            <button
-              type="button"
-              className="btn-hero-secondary"
-              onClick={() => onOpenTrade()}
-            >
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenTrade}>
               Log trade
             </button>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {/* 3 Compact Stat Cards */}
-      <section className="stat-grid" aria-label="Monthly summary metrics">
-        <div className="stat-card">
-          <span className="stat-label">Safe-to-spend cash</span>
-          <span className="stat-figure tabular">
-            {formatMoney(safeBreakdown.safeToSpend, currency)}
-          </span>
-          <span className="stat-delta tabular">
-            From {formatMoney(safeBreakdown.liquidCash, currency, { decimals: 0 })} liquid cash
-          </span>
-        </div>
+      {isVisible('safetospend') && (
+        <section className="stat-grid" aria-label="Monthly KPIs">
+          <div className="stat-card">
+            <span className="stat-label">Safe-to-spend cash</span>
+            <span className="stat-figure tabular">{fmt(safeBreakdown.safeToSpend)}</span>
+            <span className="stat-delta tabular">
+              Liquid {fmt(safeBreakdown.liquidCash, { decimals: 0 })} minus bills, cards &amp; goals
+            </span>
+          </div>
 
-        <div className="stat-card">
-          <span className="stat-label">Monthly income &amp; spend</span>
-          <span className="stat-figure tabular">{formatMoney(currentTotals.income, currency)}</span>
-          <span className="stat-delta tabular">
-            Spent {formatMoney(currentTotals.expenses, currency, { decimals: 0 })} ·{' '}
-            {formatSignedPercent(incomeDeltaPct, 1)} income vs last mo
-          </span>
-        </div>
+          <div className="stat-card">
+            <span className="stat-label">Monthly income &amp; net spend</span>
+            <span className="stat-figure tabular">{fmt(currentTotals.income)}</span>
+            <span className="stat-delta tabular">
+              Spent {fmt(currentTotals.expenses, { decimals: 0 })} · {formatSignedPercent(incomeDeltaPct, 1)} vs prior mo
+            </span>
+          </div>
 
-        <div className="stat-card">
-          <span className="stat-label">Wealth portfolio &amp; XIRR</span>
-          <span className="stat-figure tabular">
-            {formatMoney(portfolio.totalMarketValue, currency, { decimals: 0 })}
-          </span>
-          <span className="stat-delta tabular">
-            {portfolio.totalUnrealizedPL >= 0 ? (
-              <TrendingUp size={14} color="var(--positive)" aria-hidden="true" />
-            ) : (
-              <TrendingDown size={14} color="var(--negative)" aria-hidden="true" />
-            )}
-            {formatSignedPercent(portfolio.totalUnrealizedPLPct)} return
-            {portfolioXirr !== null ? ` · ${portfolioXirr.toFixed(1)}% XIRR` : ''}
-          </span>
-        </div>
-      </section>
+          <div className="stat-card">
+            <span className="stat-label">Investments &amp; XIRR</span>
+            <span className="stat-figure tabular">
+              {fmt(portfolio.totalMarketValue, { decimals: 0 })}
+            </span>
+            <span className="stat-delta tabular">
+              {portfolio.totalUnrealizedPL >= 0 ? (
+                <TrendingUp size={14} color="var(--positive)" aria-hidden="true" />
+              ) : (
+                <TrendingDown size={14} color="var(--negative)" aria-hidden="true" />
+              )}
+              {formatSignedPercent(portfolio.totalUnrealizedPLPct)}
+              {portfolioXirr !== null ? ` · ${portfolioXirr.toFixed(1)}% XIRR` : ''}
+            </span>
+          </div>
+        </section>
+      )}
 
-      {/* Asymmetric Main Row */}
       <div className="grid-2-1">
-        <section className="panel" aria-label="Net worth trajectory">
-          <div className="panel-header">
-            <div>
-              <h3 className="panel-title">Net worth trajectory</h3>
-              <p className="panel-subtitle">Combined assets minus liabilities over time</p>
-            </div>
-            <div className="segmented" role="group" aria-label="Net worth timeframe">
-              {(['3M', '6M', '1Y'] as NetWorthRange[]).map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  className={`segmented-btn ${range === opt ? 'active' : ''}`}
-                  onClick={() => setRange(opt)}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="panel-body">
-            <InteractiveLineChart
-              title="Net worth trajectory"
-              points={netWorthHistory}
-              currency={currency}
-              primaryLabel="Net worth"
-              secondaryLabel="Invested"
-            />
-          </div>
-        </section>
-
-        <section className="panel" aria-label="Budget health">
-          <div className="panel-header">
-            <div>
-              <h3 className="panel-title">Budget health</h3>
-              <p className="panel-subtitle">Top spending categories</p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onNavigate('transactions')}
-            >
-              Manage
-            </button>
-          </div>
-          <div className="hairline-list">
-            {budgetRows.length === 0 ? (
-              <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13.5 }}>
-                No budget categories set yet. Create categories in Ledger &amp; Budgets.
+        {isVisible('forecast') && (
+          <section className="panel" aria-label="Net worth and 30-day forecast">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Net worth &amp; 30-day cash forecast</h3>
+                <p className="panel-subtitle">
+                  30-day projected liquid cash: {fmt(forecast30.endingCash, { decimals: 0 })}
+                </p>
               </div>
-            ) : (
-              budgetRows.map((row) => {
-              const barColor = row.isOver
-                ? 'var(--negative)'
-                : row.isWarning
-                ? 'var(--warning)'
-                : 'var(--accent)';
-              return (
-                <div
-                  key={row.category.id}
-                  className="hairline-row"
-                  style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 14, fontWeight: 500 }}>{row.category.name}</span>
-                    <span className="tabular" style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                      {formatMoney(row.spent, currency, { decimals: 0 })} /{' '}
-                      {formatMoney(row.category.monthlyLimit, currency, { decimals: 0 })}
-                    </span>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{
-                        width: `${Math.min(100, row.percentUsed)}%`,
-                        background: barColor,
-                      }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                    <span style={{ color: row.isOver ? 'var(--negative)' : 'var(--text-3)' }}>
-                      {row.isOver
-                        ? `${formatMoney(Math.abs(row.remaining), currency, { decimals: 0 })} over limit`
-                        : `${formatMoney(row.remaining, currency, { decimals: 0 })} remaining`}
-                    </span>
-                    <span className="mono" style={{ color: 'var(--text-3)' }}>
-                      {row.percentUsed.toFixed(0)}%
-                    </span>
-                  </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('/app/calendar')}
+              >
+                Open forecast
+              </button>
+            </div>
+            <div className="panel-body">
+              {netWorthHistory.length === 0 ? (
+                <div style={{ padding: '32px 12px', textAlign: 'center', color: 'var(--text-3)', fontSize: 13 }}>
+                  Add accounts and transactions to plot your net worth history.
                 </div>
-              );
-            }))}
-          </div>
-        </section>
-      </div>
-
-      {/* Bottom Row */}
-      <div className="grid-1-1">
-        <section className="panel" aria-label="Upcoming bills">
-          <div className="panel-header">
-            <div>
-              <h3 className="panel-title">Upcoming bills</h3>
-              <p className="panel-subtitle">Reminders trigger automatically before due dates</p>
+              ) : (
+                <InteractiveLineChart
+                  title="Net worth trajectory"
+                  points={netWorthHistory}
+                  currency={currency}
+                  primaryLabel="Net worth"
+                  secondaryLabel="Investments"
+                />
+              )}
             </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenAddBill}>
-              <Plus size={14} aria-hidden="true" />
-              Add bill
-            </button>
-          </div>
-          <div className="hairline-list">
-            {billRows.length === 0 ? (
-              <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13.5 }}>
-                No scheduled bills yet. Add recurring rent, utilities, or subscriptions.
+          </section>
+        )}
+
+        {isVisible('budgets') && (
+          <section className="panel" aria-label="Budget health">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Budget health</h3>
+                <p className="panel-subtitle">Monthly limits</p>
               </div>
-            ) : (
-              billRows.map(({ bill, isPaidThisMonth, daysLeft, urgency }) => (
-                <div key={bill.id} className="hairline-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 500 }}>{bill.title}</div>
-                    <div style={{ fontSize: 12.5, color: 'var(--text-2)', marginTop: 2 }}>
-                      Due {formatDateShort(bill.dueDate)} · {bill.autopay ? 'Autopay on' : 'Manual pay'}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div style={{ textAlign: 'right' }}>
-                      <div className="tabular" style={{ fontSize: 14, fontWeight: 600 }}>
-                        {formatMoney(bill.amount, currency)}
-                      </div>
-                      <span
-                        className={`status-pill ${
-                          urgency === 'paid'
-                            ? 'status-positive'
-                            : urgency === 'overdue'
-                            ? 'status-negative'
-                            : urgency === 'soon'
-                            ? 'status-warning'
-                            : 'status-neutral'
-                        }`}
-                        style={{ marginTop: 3 }}
-                      >
-                        {urgency === 'paid' && <CheckCircle2 size={11} aria-hidden="true" />}
-                        {urgency === 'soon' && <Bell size={11} aria-hidden="true" />}
-                        {isPaidThisMonth
-                          ? 'Paid'
-                          : daysLeft < 0
-                          ? `Overdue ${Math.abs(daysLeft)}d`
-                          : daysLeft === 0
-                          ? 'Due today'
-                          : `In ${daysLeft}d`}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('/app/budgets')}
+              >
+                Manage
+              </button>
+            </div>
+            <div className="hairline-list">
+              {budgetRows.length === 0 ? (
+                <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13 }}>
+                  No budget categories yet. Set limits in Budgets.
+                </div>
+              ) : (
+                budgetRows.map((row) => (
+                  <div
+                    key={row.category.id}
+                    className="hairline-row"
+                    style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                      <span style={{ fontWeight: 500 }}>{row.category.name}</span>
+                      <span className="tabular" style={{ color: 'var(--text-2)' }}>
+                        {fmt(row.spent, { decimals: 0 })} / {fmt(row.category.monthlyLimit, { decimals: 0 })}
                       </span>
                     </div>
-                    {!isPaidThisMonth && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => onMarkBillPaid(bill)}
-                      >
-                        Mark paid
-                      </button>
-                    )}
+                    <div className="progress-track">
+                      <div
+                        className="progress-fill"
+                        style={{
+                          width: `${Math.min(100, row.percentUsed)}%`,
+                          background: row.isOver
+                            ? 'var(--negative)'
+                            : row.isWarning
+                            ? 'var(--warning)'
+                            : 'var(--accent)',
+                        }}
+                      />
+                    </div>
                   </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+
+      <div className="grid-1-1">
+        {isVisible('commitments') && (
+          <section className="panel" aria-label="Upcoming bills and commitments">
+            <div className="panel-header">
+              <div>
+                <h3 className="panel-title">Upcoming bills</h3>
+                <p className="panel-subtitle">Scheduled obligations</p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onNavigate('/app/calendar')}
+              >
+                Calendar
+              </button>
+            </div>
+            <div className="hairline-list">
+              {billRows.length === 0 ? (
+                <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13 }}>
+                  No recurring bills scheduled.
                 </div>
-              ))
-            )}
-          </div>
-        </section>
+              ) : (
+                billRows.map(({ bill, isPaidThisMonth, daysLeft, urgency }) => (
+                  <div key={bill.id} className="hairline-row">
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 500 }}>{bill.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                        Due {formatDateShort(bill.dueDate)} · {isPaidThisMonth ? 'Paid' : daysLeft < 0 ? `Overdue ${Math.abs(daysLeft)}d` : `In ${daysLeft}d`}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className="tabular" style={{ fontWeight: 600, fontSize: 13.5 }}>
+                        {fmt(bill.amount)}
+                      </span>
+                      {!isPaidThisMonth ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onMarkBillPaid(bill)}
+                        >
+                          Pay
+                        </button>
+                      ) : (
+                        <span className={`status-pill ${urgency === 'paid' ? 'status-positive' : 'status-neutral'}`}>
+                          <CheckCircle2 size={11} /> Paid
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
 
         <section className="panel" aria-label="Recent transactions">
           <div className="panel-header">
             <div>
-              <h3 className="panel-title">Recent activity</h3>
-              <p className="panel-subtitle">Account-linked income, expenses &amp; transfers</p>
+              <h3 className="panel-title">Recent transactions</h3>
+              <p className="panel-subtitle">Latest account activity</p>
             </div>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => onNavigate('transactions')}
+              onClick={() => onNavigate('/app/transactions')}
             >
               View all
             </button>
           </div>
           <div className="hairline-list">
             {recentTx.length === 0 ? (
-              <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13.5 }}>
-                No transactions yet. Add an entry or import a bank statement CSV.
+              <div className="panel-body" style={{ color: 'var(--text-3)', fontSize: 13 }}>
+                No transactions yet. Add an entry or import a statement CSV.
               </div>
             ) : (
               recentTx.map((tx) => (
@@ -428,49 +484,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   key={tx.id}
                   className="hairline-row interactive"
                   onClick={() => onEditTransaction(tx)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onEditTransaction(tx);
-                    }
-                  }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                    <span
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 10,
-                        background: tx.type === 'income' ? 'var(--positive-bg)' : 'var(--bg)',
-                        color: tx.type === 'income' ? 'var(--positive)' : 'var(--text-2)',
-                        display: 'grid',
-                        placeItems: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {tx.type === 'income' ? (
-                        <ArrowDownLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                      ) : tx.type === 'transfer' ? (
-                        <ArrowLeftRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <ArrowUpRight size={16} strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                    </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    {tx.type === 'income' ? (
+                      <ArrowDownLeft size={15} color="var(--positive)" />
+                    ) : tx.type === 'transfer' ? (
+                      <ArrowLeftRight size={15} color="var(--text-2)" />
+                    ) : (
+                      <ArrowUpRight size={15} color="var(--text-2)" />
+                    )}
                     <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 14,
-                          fontWeight: 500,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {tx.title}
-                      </div>
-                      <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 500 }}>{tx.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
                         {tx.category} · {tx.account} · {formatDateShort(tx.date)}
                       </div>
                     </div>
@@ -478,7 +503,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <span
                     className="tabular"
                     style={{
-                      fontSize: 14,
+                      fontSize: 13.5,
                       fontWeight: 600,
                       color:
                         tx.type === 'income'
@@ -489,7 +514,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     }}
                   >
                     {tx.type === 'income' ? '+' : tx.type === 'transfer' ? '' : '-'}
-                    {formatMoney(tx.amount, currency)}
+                    {fmt(tx.amount)}
                   </span>
                 </div>
               ))
@@ -497,6 +522,40 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         </section>
       </div>
+
+      {isVisible('goals') && goals.length > 0 && (
+        <section className="panel" aria-label="Goal progress summary">
+          <div className="panel-header">
+            <div>
+              <h3 className="panel-title">Goals progress</h3>
+              <p className="panel-subtitle">Linked savings targets</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onNavigate('/app/goals')}
+            >
+              Simulator &amp; goals
+            </button>
+          </div>
+          <div className="panel-body" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14 }}>
+            {goals.map((g) => {
+              const pct = Math.min(100, (g.currentAmount / g.targetAmount) * 100);
+              return (
+                <div key={g.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                    <span style={{ fontWeight: 500 }}>{g.title}</span>
+                    <span className="mono">{pct.toFixed(0)}%</span>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${pct}%`, background: g.accentHex }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

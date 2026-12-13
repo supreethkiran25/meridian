@@ -55,6 +55,12 @@ export function formatMoney(
   return `${sign}${formatted}`;
 }
 
+export function maskSensitiveAmount(formatted: string, privacyMode: boolean): string {
+  if (!privacyMode) return formatted;
+  const prefixMatch = formatted.match(/^[+-]?[₹$€£]/);
+  return `${prefixMatch ? prefixMatch[0] : '₹'} •••••`;
+}
+
 export function formatSignedPercent(value: number, decimals = 2): string {
   const sign = value > 0 ? '+' : value < 0 ? '-' : '';
   return `${sign}${Math.abs(value).toFixed(decimals)}%`;

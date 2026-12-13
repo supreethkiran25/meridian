@@ -29,6 +29,7 @@ interface TradeModalProps {
     side: 'buy' | 'sell';
     shares: number;
     priceINR: number;
+    fee?: number;
     notes?: string;
   }) => void;
 }
@@ -70,6 +71,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
   );
   const [sharesStr, setSharesStr] = useState('1');
   const [priceStr, setPriceStr] = useState('');
+  const [feeStr, setFeeStr] = useState('0');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
@@ -89,6 +91,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
     setSharesStr('1');
     const live = sym ? quotes[sym]?.price : undefined;
     setPriceStr(live && live > 0 ? live.toFixed(2) : '');
+    setFeeStr('0');
     setNotes('');
     setError('');
   }, [open, initialSymbol, initialSide, quotes, holdings, accounts]);
@@ -100,7 +103,9 @@ export const TradeModal: React.FC<TradeModalProps> = ({
 
   const shares = parseFloat(sharesStr) || 0;
   const priceINR = parseFloat(priceStr) || 0;
-  const orderTotal = shares * priceINR;
+  const feeINR = Math.max(0, parseFloat(feeStr) || 0);
+  const grossTotal = shares * priceINR;
+  const orderTotal = side === 'buy' ? grossTotal + feeINR : Math.max(0, grossTotal - feeINR);
   const selectedAcc = accounts.find((a) => a.id === accountId);
 
   const handleSymbolChange = (next: string) => {
@@ -145,6 +150,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
       side,
       shares,
       priceINR,
+      fee: Number(feeINR.toFixed(2)),
       notes: notes.trim() || undefined,
     });
     onClose();
@@ -255,24 +261,41 @@ export const TradeModal: React.FC<TradeModalProps> = ({
           </div>
         </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="trade-account">
-            Settlement account
-          </label>
-          <select
-            id="trade-account"
-            className="select"
-            value={accountId}
-            onChange={(e) => setAccountId(e.target.value)}
-          >
-            {accounts
-              .filter((a) => a.type !== 'loan')
-              .map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} •{acc.mask} ({formatMoney(acc.balance, currency, { decimals: 0 })})
-                </option>
-              ))}
-          </select>
+        <div className="form-grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="trade-fee">
+              Brokerage / statutory fees (INR ₹)
+            </label>
+            <input
+              id="trade-fee"
+              type="number"
+              step="0.01"
+              min="0"
+              className="input tabular"
+              value={feeStr}
+              onChange={(e) => setFeeStr(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="trade-account">
+              Settlement account
+            </label>
+            <select
+              id="trade-account"
+              className="select"
+              value={accountId}
+              onChange={(e) => setAccountId(e.target.value)}
+            >
+              {accounts
+                .filter((a) => a.type !== 'loan')
+                .map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} •{acc.mask} ({formatMoney(acc.balance, currency, { decimals: 0 })})
+                  </option>
+                ))}
+            </select>
+          </div>
         </div>
 
         <div

@@ -1,4 +1,5 @@
 import type {
+  AccountMode,
   MarketProviderMode,
   PricePoint,
   StockQuote,
@@ -14,7 +15,7 @@ export interface KnownSymbolInfo {
 }
 
 /**
- * Autocomplete directory of NSE/BSE & AMFI Mutual Fund symbols (metadata only — zero hardcoded prices).
+ * Autocomplete directory of NSE/BSE & AMFI Mutual Fund symbols (metadata only).
  */
 export const KNOWN_SYMBOLS: KnownSymbolInfo[] = [
   { symbol: 'NIFTYBEES.NS', name: 'Nippon India ETF Nifty 50 BeES', sector: 'Index ETF' },
@@ -37,6 +38,19 @@ export const KNOWN_SYMBOLS: KnownSymbolInfo[] = [
   { symbol: 'HDFCMID.MF', name: 'HDFC Mid-Cap Opportunities Fund Direct', sector: 'Mid Cap MF', schemeCode: '118989' },
 ];
 
+/**
+ * Illustrative baseline prices used ONLY inside the explicit password-free Demo Sandbox.
+ * Real accounts never touch this map.
+ */
+const DEMO_SANDBOX_PRICES: Record<string, { price: number; prevClose: number }> = {
+  'NIFTYBEES.NS': { price: 274.85, prevClose: 272.9 },
+  'RELIANCE.NS': { price: 1318.4, prevClose: 1304.2 },
+  'TCS.NS': { price: 2646.6, prevClose: 2630.0 },
+  'HDFCBANK.NS': { price: 867.65, prevClose: 861.5 },
+  'PPFCF.MF': { price: 88.42, prevClose: 88.1 },
+  'GOLDBEES.NS': { price: 66.4, prevClose: 65.95 },
+};
+
 export function normalizeIndianSymbol(raw: string): string {
   const upper = raw.trim().toUpperCase();
   if (!upper) return upper;
@@ -49,11 +63,16 @@ export function normalizeIndianSymbol(raw: string): string {
 export function buildUnavailableQuote(
   symbol: string,
   previousQuote?: StockQuote,
-  customName?: string
+  customName?: string,
+  disclaimer?: string
 ): StockQuote {
   const upper = normalizeIndianSymbol(symbol);
-  if (previousQuote && previousQuote.source !== 'unavailable') {
-    return { ...previousQuote, stale: true };
+  if (previousQuote && previousQuote.source !== 'unavailable' && previousQuote.source !== 'demo_sample') {
+    return {
+      ...previousQuote,
+      latencyState: 'stale',
+      disclaimer: disclaimer ?? 'Showing last verified quote (live refresh unavailable).',
+    };
   }
   const meta = KNOWN_SYMBOLS.find((k) => k.symbol === upper);
   return {
@@ -68,317 +87,147 @@ export function buildUnavailableQuote(
     low: 0,
     volume: 0,
     source: 'unavailable',
-    stale: true,
+    latencyState: 'unavailable',
+    disclaimer:
+      disclaimer ??
+      'Market feed unavailable. Configure licensed server keys (TWELVE_DATA_API_KEY / ALPHA_VANTAGE_API_KEY) for equities.',
     updatedAt: Date.now(),
     sparkline: [],
   };
 }
 
-interface MfApiResponse {
-  meta?: { scheme_name?: string; scheme_code?: number };
-  data?: Array<{ date: string; nav: string }>;
-}
-
-async function fetchMfApiNav(
-  symbol: string,
-  schemeCode: string,
-  signal?: AbortSignal
-): Promise<{ quote: StockQuote; history: PricePoint[] } | null> {
-  try {
-    const res = await fetch(`/api/mfapi/mf/${encodeURIComponent(schemeCode)}`, { signal });
-    if (!res.ok) return null;
-    const json = (await res.json()) as MfApiResponse;
-    const rows = json.data ?? [];
-    if (rows.length < 2) return null;
-
-    const latestNav = Number(parseFloat(rows[0].nav).toFixed(2));
-    const prevNav = Number(parseFloat(rows[1].nav).toFixed(2));
-    if (!Number.isFinite(latestNav) || latestNav <= 0) return null;
-
-    const change = Number((latestNav - prevNav).toFixed(2));
-    const changePercent = prevNav > 0 ? Number(((change / prevNav) * 100).toFixed(2)) : 0;
-
-    const slice = rows.slice(0, 30).reverse();
-    const history: PricePoint[] = slice.map((r) => {
-      const [dd, mm, yyyy] = r.date.split('-').map(Number);
-      const dt = new Date(yyyy, (mm || 1) - 1, dd || 1);
-      return {
-        label: dt.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
-        price: Number(parseFloat(r.nav).toFixed(2)),
-        timestamp: dt.getTime(),
-      };
-    });
-
-    const meta = KNOWN_SYMBOLS.find((k) => k.symbol === symbol);
-    const quote: StockQuote = {
-      symbol,
-      name: json.meta?.scheme_name ?? meta?.name ?? symbol,
-      price: latestNav,
-      previousClose: prevNav,
-      change,
-      changePercent,
-      open: prevNav,
-      high: Math.max(...history.map((h) => h.price)),
-      low: Math.min(...history.map((h) => h.price)),
-      volume: 0,
-      source: 'mfapi',
-      stale: false,
-      updatedAt: Date.now(),
-      sparkline: history.map((h) => h.price),
-    };
-
-    return { quote, history };
-  } catch {
-    return null;
+export function buildDemoSandboxQuote(symbol: string, customName?: string): StockQuote {
+  const upper = normalizeIndianSymbol(symbol);
+  const meta = KNOWN_SYMBOLS.find((k) => k.symbol === upper);
+  const base = DEMO_SANDBOX_PRICES[upper];
+  if (!base) {
+    return buildUnavailableQuote(upper, undefined, customName, 'No demo reference price for this ticker.');
   }
-}
-
-interface YahooChartResult {
-  chart?: {
-    result?: Array<{
-      meta?: {
-        symbol?: string;
-        shortName?: string;
-        longName?: string;
-        regularMarketPrice?: number;
-        chartPreviousClose?: number;
-        previousClose?: number;
-        regularMarketDayHigh?: number;
-        regularMarketDayLow?: number;
-        regularMarketVolume?: number;
-      };
-      timestamp?: number[];
-      indicators?: {
-        quote?: Array<{
-          open?: Array<number | null>;
-          high?: Array<number | null>;
-          low?: Array<number | null>;
-          close?: Array<number | null>;
-          volume?: Array<number | null>;
-        }>;
-      };
-    }>;
+  const change = Number((base.price - base.prevClose).toFixed(2));
+  const changePercent = Number(((change / base.prevClose) * 100).toFixed(2));
+  return {
+    symbol: upper,
+    name: customName ?? meta?.name ?? upper,
+    price: base.price,
+    previousClose: base.prevClose,
+    change,
+    changePercent,
+    open: base.prevClose,
+    high: base.price,
+    low: base.prevClose,
+    volume: 0,
+    source: 'demo_sample',
+    latencyState: 'delayed',
+    disclaimer: 'Demo Sandbox illustrative price — never used on real accounts.',
+    updatedAt: Date.now(),
+    sparkline: [base.prevClose, base.price],
   };
 }
 
-const YAHOO_RANGE_MAP: Record<ChartRange, { range: string; interval: string }> = {
-  '1D': { range: '1d', interval: '15m' },
-  '1W': { range: '5d', interval: '1h' },
-  '1M': { range: '1mo', interval: '1d' },
-  '3M': { range: '3mo', interval: '1d' },
-  '1Y': { range: '1y', interval: '1wk' },
-};
-
-const YAHOO_UNAVAILABLE_SYMBOLS = new Set<string>();
-
-async function fetchYahooChart(
-  symbol: string,
-  range: ChartRange,
-  signal?: AbortSignal
-): Promise<{ quote: StockQuote; history: PricePoint[] } | null> {
-  const normalized = normalizeIndianSymbol(symbol);
-  if (YAHOO_UNAVAILABLE_SYMBOLS.has(normalized)) return null;
-  const { range: yRange, interval } = YAHOO_RANGE_MAP[range];
-  const url = `/api/yahoo/v8/finance/chart/${encodeURIComponent(normalized)}?range=${yRange}&interval=${interval}`;
-
-  try {
-    const res = await fetch(url, { signal });
-    if (res.status === 404) {
-      YAHOO_UNAVAILABLE_SYMBOLS.add(normalized);
-      return null;
-    }
-    if (!res.ok) return null;
-    const json = (await res.json()) as YahooChartResult;
-    const item = json.chart?.result?.[0];
-    const meta = item?.meta;
-    if (!meta || typeof meta.regularMarketPrice !== 'number') return null;
-
-    const closes = item.indicators?.quote?.[0]?.close ?? [];
-    const opens = item.indicators?.quote?.[0]?.open ?? [];
-    const timestamps = item.timestamp ?? [];
-
-    const history: PricePoint[] = [];
-    for (let i = 0; i < timestamps.length; i++) {
-      const c = closes[i];
-      if (typeof c !== 'number' || !Number.isFinite(c)) continue;
-      const ts = timestamps[i] * 1000;
-      const dt = new Date(ts);
-      const label =
-        range === '1D'
-          ? dt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
-          : dt.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
-      history.push({ label, price: Number(c.toFixed(2)), timestamp: ts });
-    }
-
-    const price = Number(meta.regularMarketPrice.toFixed(2));
-    const prevClose = Number((meta.previousClose ?? meta.chartPreviousClose ?? price).toFixed(2));
-    const change = Number((price - prevClose).toFixed(2));
-    const changePercent = prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0;
-
-    const validCloses = closes.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    const firstOpen = opens.find((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    const catalogMeta = KNOWN_SYMBOLS.find((k) => k.symbol === normalized);
-
-    const quote: StockQuote = {
-      symbol: normalized,
-      name: meta.shortName ?? meta.longName ?? catalogMeta?.name ?? normalized,
-      price,
-      previousClose: prevClose,
-      change,
-      changePercent,
-      open: Number((firstOpen ?? prevClose).toFixed(2)),
-      high: Number((meta.regularMarketDayHigh ?? Math.max(...validCloses, price)).toFixed(2)),
-      low: Number((meta.regularMarketDayLow ?? Math.min(...validCloses, price)).toFixed(2)),
-      volume: meta.regularMarketVolume ?? 0,
-      source: 'yahoo',
-      stale: false,
-      updatedAt: Date.now(),
-      sparkline: validCloses.slice(-24),
-    };
-
-    return { quote, history };
-  } catch {
-    return null;
-  }
-}
-
-interface AlphaVantageGlobalQuote {
-  'Global Quote'?: {
-    '01. symbol'?: string;
-    '02. open'?: string;
-    '03. high'?: string;
-    '04. low'?: string;
-    '05. price'?: string;
-    '06. volume'?: string;
-    '08. previous close'?: string;
-    '09. change'?: string;
-    '10. change percent'?: string;
-  };
-}
-
-async function fetchAlphaVantageQuote(
-  symbol: string,
-  apiKey: string,
-  signal?: AbortSignal
-): Promise<StockQuote | null> {
-  if (!apiKey.trim()) return null;
-  const normalized = normalizeIndianSymbol(symbol);
-  const avSymbol = normalized.replace('.NS', '.BSE');
-  const url = `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${encodeURIComponent(
-    avSymbol
-  )}&apikey=${encodeURIComponent(apiKey.trim())}`;
-
-  try {
-    const res = await fetch(url, { signal });
-    if (!res.ok) return null;
-    const data = (await res.json()) as AlphaVantageGlobalQuote;
-    const q = data['Global Quote'];
-    if (!q || !q['05. price']) return null;
-
-    const price = Number(parseFloat(q['05. price']).toFixed(2));
-    const prevClose = Number(parseFloat(q['08. previous close'] ?? q['05. price']).toFixed(2));
-    const change = Number(parseFloat(q['09. change'] ?? '0').toFixed(2));
-    const pctStr = (q['10. change percent'] ?? '0').replace('%', '');
-    const changePercent = Number(parseFloat(pctStr).toFixed(2));
-    const catalogMeta = KNOWN_SYMBOLS.find((k) => k.symbol === normalized);
-
-    return {
-      symbol: normalized,
-      name: catalogMeta?.name ?? normalized,
-      price,
-      previousClose: prevClose,
-      change,
-      changePercent,
-      open: Number(parseFloat(q['02. open'] ?? String(price)).toFixed(2)),
-      high: Number(parseFloat(q['03. high'] ?? String(price)).toFixed(2)),
-      low: Number(parseFloat(q['04. low'] ?? String(price)).toFixed(2)),
-      volume: parseInt(q['06. volume'] ?? '0', 10) || 0,
-      source: 'alphavantage',
-      stale: false,
-      updatedAt: Date.now(),
-      sparkline: [prevClose, price],
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Fetches live quote strictly from real market data providers (Yahoo Finance, AMFI MFAPI, Alpha Vantage).
- * Never synthesizes or simulates prices.
- */
 export async function fetchQuote(
   symbol: string,
   options: {
     provider: MarketProviderMode;
-    alphaVantageKey: string;
+    accountMode: AccountMode;
     schemeCode?: string;
     previousQuote?: StockQuote;
   }
 ): Promise<StockQuote> {
-  const { provider, alphaVantageKey, schemeCode, previousQuote } = options;
+  const { provider, accountMode, schemeCode, previousQuote } = options;
   const normalized = normalizeIndianSymbol(symbol);
   const resolvedScheme =
     schemeCode ?? KNOWN_SYMBOLS.find((k) => k.symbol === normalized)?.schemeCode;
 
+  if (accountMode === 'demo') {
+    return buildDemoSandboxQuote(normalized, previousQuote?.name);
+  }
+
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3800);
+  const timeout = setTimeout(() => controller.abort(), 5500);
 
   try {
-    if (resolvedScheme) {
-      const mf = await fetchMfApiNav(normalized, resolvedScheme, controller.signal);
-      if (mf) return mf.quote;
+    const params = new URLSearchParams({ symbol: normalized, provider });
+    if (resolvedScheme) params.set('schemeCode', resolvedScheme);
+
+    const res = await fetch(`/api/quotes?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return buildUnavailableQuote(normalized, previousQuote);
     }
 
-    if ((provider === 'yahoo' || provider === 'auto') && !normalized.endsWith('.MF')) {
-      const yahoo = await fetchYahooChart(normalized, '1D', controller.signal);
-      if (yahoo) return yahoo.quote;
+    const data = (await res.json()) as Partial<StockQuote>;
+    if (!data || data.source === 'unavailable' || !data.price || data.price <= 0) {
+      return buildUnavailableQuote(normalized, previousQuote, data?.name, data?.disclaimer);
     }
 
-    if ((provider === 'alphavantage' || provider === 'auto') && alphaVantageKey.trim()) {
-      const av = await fetchAlphaVantageQuote(normalized, alphaVantageKey, controller.signal);
-      if (av) return av;
-    }
+    return {
+      symbol: normalized,
+      name: data.name ?? KNOWN_SYMBOLS.find((k) => k.symbol === normalized)?.name ?? normalized,
+      price: Number(data.price),
+      previousClose: Number(data.previousClose ?? data.price),
+      change: Number(data.change ?? 0),
+      changePercent: Number(data.changePercent ?? 0),
+      open: Number(data.open ?? data.price),
+      high: Number(data.high ?? data.price),
+      low: Number(data.low ?? data.price),
+      volume: Number(data.volume ?? 0),
+      source: data.source ?? 'unavailable',
+      latencyState: data.latencyState ?? 'delayed',
+      disclaimer: data.disclaimer,
+      updatedAt: data.updatedAt ?? Date.now(),
+      sparkline: [Number(data.previousClose ?? data.price), Number(data.price)],
+    };
+  } catch {
+    return buildUnavailableQuote(normalized, previousQuote);
   } finally {
     clearTimeout(timeout);
   }
-
-  return buildUnavailableQuote(normalized, previousQuote);
 }
 
 export async function fetchStockHistory(
   symbol: string,
   range: ChartRange,
   options: {
-    provider: MarketProviderMode;
+    accountMode: AccountMode;
     schemeCode?: string;
   }
-): Promise<{ history: PricePoint[]; quote?: StockQuote }> {
-  const { provider, schemeCode } = options;
+): Promise<{ history: PricePoint[]; source: string }> {
+  const { accountMode, schemeCode } = options;
   const normalized = normalizeIndianSymbol(symbol);
-  const resolvedScheme =
-    schemeCode ?? KNOWN_SYMBOLS.find((k) => k.symbol === normalized)?.schemeCode;
+
+  if (accountMode === 'demo') {
+    const base = DEMO_SANDBOX_PRICES[normalized];
+    if (!base) return { history: [], source: 'unavailable' };
+    const now = Date.now();
+    return {
+      source: 'demo_sample',
+      history: [
+        { label: 'Prior', price: base.prevClose, timestamp: now - 86400000 },
+        { label: 'Sample', price: base.price, timestamp: now },
+      ],
+    };
+  }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3800);
+  const timeout = setTimeout(() => controller.abort(), 5500);
 
   try {
-    if (resolvedScheme) {
-      const mf = await fetchMfApiNav(normalized, resolvedScheme, controller.signal);
-      if (mf && mf.history.length >= 2) {
-        return { history: mf.history, quote: mf.quote };
-      }
-    }
+    const params = new URLSearchParams({ symbol: normalized, range });
+    if (schemeCode) params.set('schemeCode', schemeCode);
 
-    if ((provider === 'yahoo' || provider === 'auto') && !normalized.endsWith('.MF')) {
-      const yahoo = await fetchYahooChart(normalized, range, controller.signal);
-      if (yahoo && yahoo.history.length >= 2) {
-        return { history: yahoo.history, quote: yahoo.quote };
-      }
-    }
+    const res = await fetch(`/api/history?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) return { history: [], source: 'unavailable' };
+    const json = (await res.json()) as { history?: PricePoint[]; source?: string };
+    return {
+      history: Array.isArray(json.history) ? json.history : [],
+      source: json.source ?? 'unavailable',
+    };
+  } catch {
+    return { history: [], source: 'unavailable' };
   } finally {
     clearTimeout(timeout);
   }
-
-  return { history: [] };
 }

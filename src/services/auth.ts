@@ -1,208 +1,256 @@
 import type { AuthSession } from '../types/finance.ts';
-import { hashPasswordLocal, isValidEmail, sanitizeText } from '../utils/security.ts';
+import { isValidEmail, sanitizeText } from '../utils/security.ts';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient.ts';
 
-const SESSION_KEY = 'meridian_auth_session_v2';
-const LOCAL_USERS_KEY = 'meridian_local_users_v2';
+const DEMO_SESSION_FLAG = 'meridian_demo_sandbox_active_v1';
 
-interface LocalUserRecord {
-  userId: string;
-  email: string;
-  fullName: string;
-  passwordHash: string;
-  salt: string;
-  createdAt: number;
+export interface MfaFactorSummary {
+  id: string;
+  friendlyName: string;
+  status: string;
+  factorType: string;
 }
 
-function readLocalUsers(): LocalUserRecord[] {
+export interface MfaEnrollResult {
+  factorId: string;
+  qrCodeSvg: string;
+  secret: string;
+}
+
+export function clearDemoSandboxFlag(): void {
   try {
-    const raw = localStorage.getItem(LOCAL_USERS_KEY);
-    return raw ? (JSON.parse(raw) as LocalUserRecord[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalUsers(users: LocalUserRecord[]) {
-  try {
-    localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function getDefaultLocalSession(): AuthSession {
-  return {
-    userId: 'workspace-local',
-    email: 'local@meridian',
-    fullName: 'Local Workspace',
-    provider: isSupabaseConfigured ? 'supabase' : 'local',
-    accountMode: 'real',
-    authenticatedAt: Date.now(),
-  };
-}
-
-export function getStoredSession(): AuthSession | null {
-  try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSession;
-    return parsed?.userId ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveStoredSession(session: AuthSession | null) {
-  try {
-    if (!session) localStorage.removeItem(SESSION_KEY);
-    else localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    localStorage.removeItem(DEMO_SESSION_FLAG);
   } catch {
     // Ignore
   }
 }
 
-export async function restoreSession(): Promise<AuthSession> {
+export async function restoreSession(): Promise<AuthSession | null> {
   const sb = getSupabaseClient();
   if (sb) {
     try {
       const { data } = await sb.auth.getSession();
       if (data.session?.user) {
+        clearDemoSandboxFlag();
         const u = data.session.user;
-        const session: AuthSession = {
+        let mfaEnabled = false;
+        try {
+          const factors = await sb.auth.mfa.listFactors();
+          mfaEnabled = Boolean(
+            factors.data?.totp?.some((f) => f.status === 'verified')
+          );
+        } catch {
+          // Ignore MFA check if unsupported
+        }
+
+        const role = String(u.app_metadata?.role ?? u.user_metadata?.role ?? '');
+        return {
           userId: u.id,
           email: u.email ?? '',
           fullName: String(u.user_metadata?.full_name ?? u.email ?? 'Meridian User'),
           provider: 'supabase',
           accountMode: 'real',
+          emailVerified: Boolean(u.email_confirmed_at),
+          mfaEnabled,
+          isAdmin: role === 'admin',
           authenticatedAt: Date.now(),
         };
-        saveStoredSession(session);
-        return session;
       }
     } catch {
-      // Fallback to stored local session
+      // Stay signed out if the session cannot be verified.
     }
   }
-  const stored = getStoredSession();
-  if (stored) return stored;
-  const fresh = getDefaultLocalSession();
-  saveStoredSession(fresh);
-  return fresh;
+
+  return null;
 }
 
-export async function signInWithEmail(email: string, password: string): Promise<AuthSession> {
+export async function signInWithSupabase(
+  email: string,
+  password: string
+): Promise<{ session: AuthSession | null; mfaRequiredFactorId?: string }> {
+  if (!isSupabaseConfigured) {
+    throw new Error(
+      'Supabase Auth is not configured in .env (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).'
+    );
+  }
   const cleanEmail = email.trim().toLowerCase();
   if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
-  if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+  if (password.length < 8) throw new Error('Password must be at least 8 characters.');
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data, error } = await sb.auth.signInWithPassword({
-      email: cleanEmail,
-      password,
-    });
-    if (error || !data.user) {
-      throw new Error(error?.message ?? 'Invalid Supabase credentials.');
+  const sb = getSupabaseClient()!;
+  const { data, error } = await sb.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  });
+  if (error || !data.user) {
+    throw new Error(error?.message ?? 'Invalid login credentials.');
+  }
+
+  // Check if AAL2 MFA challenge is required
+  try {
+    const aal = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal.data?.nextLevel === 'aal2' && aal.data?.currentLevel !== 'aal2') {
+      const factors = await sb.auth.mfa.listFactors();
+      const verifiedTotp = factors.data?.totp?.find((f) => f.status === 'verified');
+      if (verifiedTotp) {
+        return { session: null, mfaRequiredFactorId: verifiedTotp.id };
+      }
     }
-    const session: AuthSession = {
+  } catch {
+    // Continue if MFA not configured
+  }
+
+  clearDemoSandboxFlag();
+  const role = String(data.user.app_metadata?.role ?? '');
+  return {
+    session: {
       userId: data.user.id,
       email: data.user.email ?? cleanEmail,
       fullName: String(data.user.user_metadata?.full_name ?? cleanEmail),
       provider: 'supabase',
       accountMode: 'real',
+      emailVerified: Boolean(data.user.email_confirmed_at),
+      mfaEnabled: false,
+      isAdmin: role === 'admin',
       authenticatedAt: Date.now(),
-    };
-    saveStoredSession(session);
-    return session;
-  }
-
-  const users = readLocalUsers();
-  const match = users.find((u) => u.email === cleanEmail);
-  if (!match) {
-    throw new Error('No account found for this email. Create an account first.');
-  }
-  const candidateHash = await hashPasswordLocal(password, match.salt);
-  if (candidateHash !== match.passwordHash) {
-    throw new Error('Incorrect password.');
-  }
-
-  const session: AuthSession = {
-    userId: match.userId,
-    email: match.email,
-    fullName: match.fullName,
-    provider: 'local',
-    accountMode: 'real',
-    authenticatedAt: Date.now(),
+    },
   };
-  saveStoredSession(session);
-  return session;
 }
 
-export async function signUpWithEmail(
+export async function signUpWithSupabase(
   fullName: string,
   email: string,
   password: string
-): Promise<AuthSession> {
+): Promise<{ needsEmailVerification: boolean; session: AuthSession | null }> {
+  if (!isSupabaseConfigured) {
+    throw new Error(
+      'Supabase Auth is not configured in .env. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to register real accounts.'
+    );
+  }
   const cleanName = sanitizeText(fullName, 64);
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanName) throw new Error('Enter your full name.');
   if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
-  if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+  if (password.length < 8) {
+    throw new Error('Password must be at least 8 characters.');
+  }
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data, error } = await sb.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: { data: { full_name: cleanName } },
-    });
-    if (error || !data.user) {
-      throw new Error(error?.message ?? 'Could not create Supabase account.');
-    }
-    const session: AuthSession = {
+  const sb = getSupabaseClient()!;
+  const { data, error } = await sb.auth.signUp({
+    email: cleanEmail,
+    password,
+    options: {
+      data: { full_name: cleanName },
+      emailRedirectTo:
+        typeof window !== 'undefined' ? `${window.location.origin}/app/overview` : undefined,
+    },
+  });
+
+  if (error || !data.user) {
+    throw new Error(error?.message ?? 'Account registration failed.');
+  }
+
+  if (!data.session) {
+    return { needsEmailVerification: true, session: null };
+  }
+
+  clearDemoSandboxFlag();
+  return {
+    needsEmailVerification: false,
+    session: {
       userId: data.user.id,
       email: data.user.email ?? cleanEmail,
       fullName: cleanName,
       provider: 'supabase',
       accountMode: 'real',
+      emailVerified: Boolean(data.user.email_confirmed_at),
+      mfaEnabled: false,
+      isAdmin: false,
       authenticatedAt: Date.now(),
-    };
-    saveStoredSession(session);
-    return session;
-  }
-
-  const users = readLocalUsers();
-  if (users.some((u) => u.email === cleanEmail)) {
-    throw new Error('An account with this email already exists. Sign in instead.');
-  }
-  const salt = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const passwordHash = await hashPasswordLocal(password, salt);
-  const userId = `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-  users.push({
-    userId,
-    email: cleanEmail,
-    fullName: cleanName,
-    passwordHash,
-    salt,
-    createdAt: Date.now(),
-  });
-  writeLocalUsers(users);
-
-  const session: AuthSession = {
-    userId,
-    email: cleanEmail,
-    fullName: cleanName,
-    provider: 'local',
-    accountMode: 'real',
-    authenticatedAt: Date.now(),
+    },
   };
-  saveStoredSession(session);
-  return session;
 }
 
-export async function signOutSession(): Promise<AuthSession> {
+export async function sendPasswordReset(email: string): Promise<void> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Password reset requires Supabase Auth configuration in .env.');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
+  const sb = getSupabaseClient()!;
+  const { error } = await sb.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo:
+      typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function resendVerificationEmail(email: string): Promise<void> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Email verification requires Supabase Auth configuration in .env.');
+  }
+  const sb = getSupabaseClient()!;
+  const { error } = await sb.auth.resend({ type: 'signup', email: email.trim().toLowerCase() });
+  if (error) throw new Error(error.message);
+}
+
+export async function updateSupabasePassword(newPassword: string): Promise<void> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Password update requires an active Supabase Auth session.');
+  }
+  if (newPassword.length < 8) {
+    throw new Error('New password must be at least 8 characters.');
+  }
+  const sb = getSupabaseClient()!;
+  const { error } = await sb.auth.updateUser({ password: newPassword });
+  if (error) throw new Error(error.message);
+}
+
+export async function listMfaFactors(): Promise<MfaFactorSummary[]> {
+  const sb = getSupabaseClient();
+  if (!sb) return [];
+  const { data, error } = await sb.auth.mfa.listFactors();
+  if (error) return [];
+  return (data.totp ?? []).map((f) => ({
+    id: f.id,
+    friendlyName: f.friendly_name ?? 'Authenticator App',
+    status: f.status,
+    factorType: f.factor_type,
+  }));
+}
+
+export async function enrollTotpMfa(friendlyName = 'Meridian Authenticator'): Promise<MfaEnrollResult> {
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('MFA enrollment requires Supabase Auth.');
+  const { data, error } = await sb.auth.mfa.enroll({
+    factorType: 'totp',
+    friendlyName,
+  });
+  if (error || !data) throw new Error(error?.message ?? 'Failed to enroll TOTP MFA.');
+  return {
+    factorId: data.id,
+    qrCodeSvg: data.totp.qr_code,
+    secret: data.totp.secret,
+  };
+}
+
+export async function verifyTotpMfa(factorId: string, code: string): Promise<void> {
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('MFA verification requires Supabase Auth.');
+  const challenge = await sb.auth.mfa.challenge({ factorId });
+  if (challenge.error || !challenge.data) {
+    throw new Error(challenge.error?.message ?? 'Could not initiate MFA challenge.');
+  }
+  const verify = await sb.auth.mfa.verify({
+    factorId,
+    challengeId: challenge.data.id,
+    code: code.trim(),
+  });
+  if (verify.error) throw new Error(verify.error.message);
+}
+
+export async function signOutAll(): Promise<void> {
+  clearDemoSandboxFlag();
   const sb = getSupabaseClient();
   if (sb) {
     try {
@@ -211,7 +259,4 @@ export async function signOutSession(): Promise<AuthSession> {
       // Ignore
     }
   }
-  const local = getDefaultLocalSession();
-  saveStoredSession(local);
-  return local;
 }

@@ -6,32 +6,66 @@ import type {
   RecurringBill,
   SipPlan,
   StockQuote,
+  SubscriptionItem,
   TradeRecord,
   Transaction,
 } from '../types/finance.ts';
 import { daysUntilDate, getMonthKey } from './formatters.ts';
+import {
+  addMoney,
+  computeTradeValue,
+  fromPaise,
+  roundMoney,
+  subMoney,
+  toPaise,
+} from './money.ts';
 
 export interface MonthlyTotals {
   income: number;
   expenses: number;
+  refunds: number;
   netCashflow: number;
   savingsRate: number;
 }
 
+/**
+ * Computes monthly income, expenses (net of refunds), and savings rate using integer-paise math.
+ */
 export function computeMonthlyTotals(transactions: Transaction[], monthKey: string): MonthlyTotals {
-  let income = 0;
-  let expenses = 0;
+  let incomePaise = 0;
+  let expensePaise = 0;
+  let refundPaise = 0;
 
   for (const tx of transactions) {
     if (getMonthKey(tx.date) !== monthKey) continue;
-    if (tx.type === 'income') income += tx.amount;
-    else if (tx.type === 'expense') expenses += tx.amount;
-    // 'transfer' does not distort income/expense totals
+    const amt = toPaise(tx.amount);
+    if (tx.type === 'transfer') continue;
+    if (tx.type === 'income') {
+      if (tx.isRefund) {
+        refundPaise += amt;
+        expensePaise -= amt;
+      } else {
+        incomePaise += amt;
+      }
+    } else if (tx.type === 'expense') {
+      expensePaise += amt;
+    }
   }
 
-  const netCashflow = income - expenses;
-  const savingsRate = income > 0 ? (netCashflow / income) * 100 : 0;
-  return { income, expenses, netCashflow, savingsRate };
+  const cleanExpenses = Math.max(0, expensePaise);
+  const netPaise = incomePaise - cleanExpenses;
+  const income = fromPaise(incomePaise);
+  const expenses = fromPaise(cleanExpenses);
+  const netCashflow = fromPaise(netPaise);
+  const savingsRate = income > 0 ? Number(((netCashflow / income) * 100).toFixed(2)) : 0;
+
+  return {
+    income,
+    expenses,
+    refunds: fromPaise(refundPaise),
+    netCashflow,
+    savingsRate,
+  };
 }
 
 export interface AccountBalancesSummary {
@@ -44,31 +78,66 @@ export interface AccountBalancesSummary {
 }
 
 export function computeAccountBalances(accounts: FinancialAccount[]): AccountBalancesSummary {
-  let liquidCash = 0;
-  let brokerageCash = 0;
-  let creditCardDebt = 0;
-  let loanDebt = 0;
+  let liquidPaise = 0;
+  let brokeragePaise = 0;
+  let cardPaise = 0;
+  let loanPaise = 0;
 
   for (const acc of accounts) {
-    if (acc.type === 'checking' || acc.type === 'savings' || acc.type === 'upi_wallet' || acc.type === 'cash') {
-      liquidCash += acc.balance;
+    const bal = toPaise(acc.balance);
+    if (
+      acc.type === 'checking' ||
+      acc.type === 'savings' ||
+      acc.type === 'upi_wallet' ||
+      acc.type === 'cash'
+    ) {
+      liquidPaise += bal;
     } else if (acc.type === 'brokerage') {
-      brokerageCash += acc.balance;
+      brokeragePaise += bal;
     } else if (acc.type === 'credit_card') {
-      creditCardDebt += acc.balance;
+      cardPaise += bal;
     } else if (acc.type === 'loan') {
-      loanDebt += acc.balance;
+      loanPaise += bal;
     }
   }
 
   return {
-    liquidCash,
-    brokerageCash,
-    creditCardDebt,
-    loanDebt,
-    totalAssetsCash: liquidCash + brokerageCash,
-    totalLiabilities: creditCardDebt + loanDebt,
+    liquidCash: fromPaise(liquidPaise),
+    brokerageCash: fromPaise(brokeragePaise),
+    creditCardDebt: fromPaise(cardPaise),
+    loanDebt: fromPaise(loanPaise),
+    totalAssetsCash: fromPaise(liquidPaise + brokeragePaise),
+    totalLiabilities: fromPaise(cardPaise + loanPaise),
   };
+}
+
+/**
+ * Reconciles an account's stored balance against openingBalance + ledger transactions.
+ */
+export function computeExpectedAccountBalance(
+  account: FinancialAccount,
+  transactions: Transaction[]
+): number {
+  let balPaise = toPaise(account.openingBalance ?? 0);
+  const isLiability = account.type === 'credit_card' || account.type === 'loan';
+
+  for (const tx of transactions) {
+    const amt = toPaise(tx.amount);
+    if (tx.type === 'income' && tx.accountId === account.id) {
+      balPaise += isLiability ? -amt : amt;
+    } else if (tx.type === 'expense' && tx.accountId === account.id) {
+      balPaise += isLiability ? amt : -amt;
+    } else if (tx.type === 'transfer') {
+      if (tx.accountId === account.id) {
+        balPaise += isLiability ? amt : -amt;
+      }
+      if (tx.toAccountId === account.id) {
+        balPaise += isLiability ? -amt : amt;
+      }
+    }
+  }
+
+  return Math.max(0, fromPaise(balPaise));
 }
 
 export interface BudgetUtilization {
@@ -88,15 +157,20 @@ export function computeBudgetUtilization(
   const spendByCat = new Map<string, number>();
 
   for (const tx of transactions) {
-    if (tx.type !== 'expense' || getMonthKey(tx.date) !== monthKey) continue;
-    spendByCat.set(tx.category, (spendByCat.get(tx.category) ?? 0) + tx.amount);
+    if (getMonthKey(tx.date) !== monthKey) continue;
+    if (tx.type === 'expense') {
+      spendByCat.set(tx.category, (spendByCat.get(tx.category) ?? 0) + toPaise(tx.amount));
+    } else if (tx.type === 'income' && tx.isRefund) {
+      spendByCat.set(tx.category, (spendByCat.get(tx.category) ?? 0) - toPaise(tx.amount));
+    }
   }
 
   return budgets
     .map((category) => {
-      const spent = spendByCat.get(category.name) ?? 0;
-      const remaining = category.monthlyLimit - spent;
-      const percentUsed = category.monthlyLimit > 0 ? (spent / category.monthlyLimit) * 100 : 0;
+      const spent = Math.max(0, fromPaise(spendByCat.get(category.name) ?? 0));
+      const remaining = subMoney(category.monthlyLimit, spent);
+      const percentUsed =
+        category.monthlyLimit > 0 ? (spent / category.monthlyLimit) * 100 : 0;
       return {
         category,
         spent,
@@ -127,49 +201,53 @@ export interface PortfolioSummary {
   totalUnrealizedPLPct: number;
   totalDayChange: number;
   totalDayChangePct: number;
+  totalFeesPaid: number;
+  totalDividendsEarned: number;
   unavailableCount: number;
   holdings: HoldingValuation[];
 }
 
 export function computePortfolioSummary(
   holdings: Holding[],
-  quotes: Record<string, StockQuote>
+  quotes: Record<string, StockQuote>,
+  trades: TradeRecord[] = []
 ): PortfolioSummary {
-  let totalMarketValue = 0;
-  let totalCostBasis = 0;
-  let totalDayChange = 0;
+  let totalMarketPaise = 0;
+  let totalCostPaise = 0;
+  let totalDayPaise = 0;
   let unavailableCount = 0;
 
   const provisional = holdings.map((holding) => {
     const quote = quotes[holding.symbol] ?? {
       symbol: holding.symbol,
       name: holding.name,
-      price: holding.avgCost,
-      previousClose: holding.avgCost,
+      price: 0,
+      previousClose: 0,
       change: 0,
       changePercent: 0,
-      open: holding.avgCost,
-      high: holding.avgCost,
-      low: holding.avgCost,
+      open: 0,
+      high: 0,
+      low: 0,
       volume: 0,
       source: 'unavailable' as const,
-      stale: true,
+      latencyState: 'unavailable' as const,
       updatedAt: Date.now(),
-      sparkline: [holding.avgCost],
+      sparkline: [],
     };
 
-    if (quote.source === 'unavailable') unavailableCount += 1;
+    const isUnavailable = quote.source === 'unavailable' || quote.price <= 0;
+    if (isUnavailable) unavailableCount += 1;
 
-    const effectivePrice = quote.source === 'unavailable' ? holding.avgCost : quote.price;
-    const marketValue = holding.shares * effectivePrice;
-    const costBasis = holding.shares * holding.avgCost;
-    const unrealizedPL = marketValue - costBasis;
+    const effectivePrice = isUnavailable ? holding.avgCost : quote.price;
+    const marketValue = computeTradeValue(holding.shares, effectivePrice);
+    const costBasis = computeTradeValue(holding.shares, holding.avgCost);
+    const unrealizedPL = subMoney(marketValue, costBasis);
     const unrealizedPLPct = costBasis > 0 ? (unrealizedPL / costBasis) * 100 : 0;
-    const dayChangeValue = quote.source === 'unavailable' ? 0 : holding.shares * quote.change;
+    const dayChangeValue = isUnavailable ? 0 : computeTradeValue(holding.shares, quote.change);
 
-    totalMarketValue += marketValue;
-    totalCostBasis += costBasis;
-    totalDayChange += dayChangeValue;
+    totalMarketPaise += toPaise(marketValue);
+    totalCostPaise += toPaise(costBasis);
+    totalDayPaise += toPaise(dayChangeValue);
 
     return {
       holding,
@@ -183,18 +261,28 @@ export function computePortfolioSummary(
     };
   });
 
+  const totalMarketValue = fromPaise(totalMarketPaise);
+  const totalCostBasis = fromPaise(totalCostPaise);
+  const totalDayChange = fromPaise(totalDayPaise);
+  const totalUnrealizedPL = subMoney(totalMarketValue, totalCostBasis);
+  const totalUnrealizedPLPct =
+    totalCostBasis > 0 ? (totalUnrealizedPL / totalCostBasis) * 100 : 0;
+  const prevValue = subMoney(totalMarketValue, totalDayChange);
+  const totalDayChangePct = prevValue > 0 ? (totalDayChange / prevValue) * 100 : 0;
+
+  let totalFeesPaise = 0;
+  let totalDivPaise = 0;
+  for (const tr of trades) {
+    if (tr.fee) totalFeesPaise += toPaise(tr.fee);
+    if (tr.side === 'dividend') totalDivPaise += toPaise(computeTradeValue(tr.shares, tr.price));
+  }
+
   const enriched = provisional
     .map((item) => ({
       ...item,
       weightPct: totalMarketValue > 0 ? (item.marketValue / totalMarketValue) * 100 : 0,
     }))
     .sort((a, b) => b.marketValue - a.marketValue);
-
-  const totalUnrealizedPL = totalMarketValue - totalCostBasis;
-  const totalUnrealizedPLPct = totalCostBasis > 0 ? (totalUnrealizedPL / totalCostBasis) * 100 : 0;
-  const previousPortfolioValue = totalMarketValue - totalDayChange;
-  const totalDayChangePct =
-    previousPortfolioValue > 0 ? (totalDayChange / previousPortfolioValue) * 100 : 0;
 
   return {
     totalMarketValue,
@@ -203,6 +291,8 @@ export function computePortfolioSummary(
     totalUnrealizedPLPct,
     totalDayChange,
     totalDayChangePct,
+    totalFeesPaid: fromPaise(totalFeesPaise),
+    totalDividendsEarned: fromPaise(totalDivPaise),
     unavailableCount,
     holdings: enriched,
   };
@@ -290,16 +380,29 @@ export function computeSafeToSpend(
   currentMonthKey: string
 ): SafeToSpendBreakdown {
   const accSummary = computeAccountBalances(accounts);
-  const unpaidBillsThisCycle = bills
-    .filter((b) => b.lastPaidMonth !== currentMonthKey)
-    .reduce((sum, b) => sum + b.amount, 0);
-  const reservedGoalsMonthly = goals
-    .filter((g) => g.currentAmount < g.targetAmount)
-    .reduce((sum, g) => sum + g.monthlyContribution, 0);
+  let unpaidBillsPaise = 0;
+  for (const b of bills) {
+    if (b.lastPaidMonth !== currentMonthKey) {
+      unpaidBillsPaise += toPaise(b.amount);
+    }
+  }
+  let reservedGoalsPaise = 0;
+  for (const g of goals) {
+    if (g.currentAmount < g.targetAmount) {
+      reservedGoalsPaise += toPaise(g.monthlyContribution);
+    }
+  }
 
+  const unpaidBillsThisCycle = fromPaise(unpaidBillsPaise);
+  const reservedGoalsMonthly = fromPaise(reservedGoalsPaise);
   const safeToSpend = Math.max(
     0,
-    accSummary.liquidCash - unpaidBillsThisCycle - accSummary.creditCardDebt - reservedGoalsMonthly
+    fromPaise(
+      toPaise(accSummary.liquidCash) -
+        unpaidBillsPaise -
+        toPaise(accSummary.creditCardDebt) -
+        reservedGoalsPaise
+    )
   );
 
   return {
@@ -317,7 +420,7 @@ export interface MoneyTimelineEvent {
   title: string;
   amount: number;
   direction: 'in' | 'out';
-  kind: 'bill' | 'sip' | 'emi' | 'goal' | 'tx';
+  kind: 'bill' | 'sip' | 'emi' | 'goal' | 'tx' | 'subscription';
   projected: boolean;
   runningBalance: number;
 }
@@ -330,6 +433,7 @@ export function buildMoneyTimeline(
   accounts: FinancialAccount[],
   goals: FinancialGoal[],
   currentMonthKey: string,
+  subscriptions: SubscriptionItem[] = [],
   referenceDate = new Date()
 ): MoneyTimelineEvent[] {
   const todayISO = `${referenceDate.getFullYear()}-${String(
@@ -338,7 +442,6 @@ export function buildMoneyTimeline(
 
   const events: Array<Omit<MoneyTimelineEvent, 'runningBalance'>> = [];
 
-  // Recent actual transactions (last 10)
   const recentTxs = [...transactions]
     .filter((t) => t.type !== 'transfer')
     .sort((a, b) => b.date.localeCompare(a.date))
@@ -355,13 +458,12 @@ export function buildMoneyTimeline(
     });
   }
 
-  // Upcoming unpaid bills
   for (const bill of bills) {
     if (bill.lastPaidMonth === currentMonthKey) continue;
     events.push({
       id: `tl-${bill.id}`,
       date: bill.dueDate >= todayISO ? bill.dueDate : todayISO,
-      title: `${bill.title} (Bill due)`,
+      title: `${bill.title} (Bill)`,
       amount: bill.amount,
       direction: 'out',
       kind: 'bill',
@@ -369,7 +471,19 @@ export function buildMoneyTimeline(
     });
   }
 
-  // Active SIP deductions in next 30 days
+  for (const sub of subscriptions) {
+    if (sub.status !== 'active') continue;
+    events.push({
+      id: `tl-${sub.id}`,
+      date: sub.nextBillingDate >= todayISO ? sub.nextBillingDate : todayISO,
+      title: `${sub.merchantName} (Subscription)`,
+      amount: sub.amount,
+      direction: 'out',
+      kind: 'subscription',
+      projected: true,
+    });
+  }
+
   for (const sip of sips) {
     if (!sip.active || sip.lastExecutedMonth === currentMonthKey) continue;
     const nextDt = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), sip.dayOfMonth);
@@ -389,7 +503,6 @@ export function buildMoneyTimeline(
     });
   }
 
-  // Loan EMIs
   for (const acc of accounts) {
     if (acc.type === 'loan' && acc.emiAmount && acc.emiAmount > 0 && acc.balance > 0) {
       const dueDay = acc.dueDay ?? 5;
@@ -411,17 +524,16 @@ export function buildMoneyTimeline(
     }
   }
 
-  // Monthly goal auto-allocation
   const monthlyGoalSum = goals
     .filter((g) => g.currentAmount < g.targetAmount)
-    .reduce((sum, g) => sum + g.monthlyContribution, 0);
+    .reduce((sum, g) => addMoney(sum, g.monthlyContribution), 0);
   if (monthlyGoalSum > 0) {
     const endMonth = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + 1, 1);
     const iso = `${endMonth.getFullYear()}-${String(endMonth.getMonth() + 1).padStart(2, '0')}-01`;
     events.push({
       id: 'tl-goals-monthly',
       date: iso,
-      title: 'Monthly goal contributions',
+      title: 'Monthly goal reserves',
       amount: monthlyGoalSum,
       direction: 'out',
       kind: 'goal',
@@ -434,21 +546,192 @@ export function buildMoneyTimeline(
   let running = startingLiquidCash;
   return events.map((ev) => {
     if (ev.projected) {
-      running = ev.direction === 'in' ? running + ev.amount : running - ev.amount;
+      running = ev.direction === 'in' ? addMoney(running, ev.amount) : subMoney(running, ev.amount);
     }
     return { ...ev, runningBalance: running };
   });
 }
 
-export interface CashflowItem {
-  date: string; // YYYY-MM-DD
-  amount: number; // Negative for investment outflow, positive for redemption/terminal value
+export interface ForecastPoint {
+  dayOffset: number;
+  label: string;
+  projectedCash: number;
 }
 
 /**
- * Newton-Raphson XIRR calculation (annualized internal rate of return for irregular cashflows).
- * Returns annualized percentage (e.g., 14.25 for 14.25%), or null if cashflows do not bracket a root.
+ * Deterministic 30 / 60 / 90-day cashflow forecast based on current liquid cash,
+ * trailing average monthly non-bill discretionary spend, recurring bills, subscriptions, SIPs, and EMIs.
  */
+export function computeCashflowForecast(
+  startingLiquidCash: number,
+  transactions: Transaction[],
+  bills: RecurringBill[],
+  subscriptions: SubscriptionItem[],
+  sips: SipPlan[],
+  accounts: FinancialAccount[],
+  horizonDays: 30 | 60 | 90,
+  referenceDate = new Date()
+): {
+  points: ForecastPoint[];
+  endingCash: number;
+  minCash: number;
+  projectedMonthlyInflow: number;
+  projectedMonthlyOutflow: number;
+} {
+  // Estimate recurring monthly inflow from trailing 90 days of non-refund income
+  const cutoffMs = referenceDate.getTime() - 90 * 86400_000;
+  let recentIncome = 0;
+  let recentSpend = 0;
+  for (const tx of transactions) {
+    const ts = new Date(tx.date).getTime();
+    if (Number.isNaN(ts) || ts < cutoffMs) continue;
+    if (tx.type === 'income' && !tx.isRefund) recentIncome = addMoney(recentIncome, tx.amount);
+    if (tx.type === 'expense') recentSpend = addMoney(recentSpend, tx.amount);
+  }
+  const monthlyInflow = roundMoney(recentIncome / 3);
+  const monthlyRecurringCommitments = roundMoney(
+    bills.reduce((s, b) => addMoney(s, b.amount), 0) +
+      subscriptions.filter((s) => s.status === 'active').reduce((s, x) => addMoney(s, x.amount), 0) +
+      sips.filter((s) => s.active).reduce((s, x) => addMoney(s, x.monthlyAmount), 0) +
+      accounts
+        .filter((a) => a.type === 'loan' && a.balance > 0 && a.emiAmount)
+        .reduce((s, a) => addMoney(s, a.emiAmount ?? 0), 0)
+  );
+  const monthlyOutflow = Math.max(monthlyRecurringCommitments, roundMoney(recentSpend / 3));
+
+  const dailyNet = (monthlyInflow - monthlyOutflow) / 30;
+  const step = horizonDays === 30 ? 3 : horizonDays === 60 ? 5 : 9;
+
+  const points: ForecastPoint[] = [];
+  let minCash = startingLiquidCash;
+  for (let d = 0; d <= horizonDays; d += step) {
+    const dt = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() + d);
+    const val = roundMoney(startingLiquidCash + dailyNet * d);
+    if (val < minCash) minCash = val;
+    points.push({
+      dayOffset: d,
+      label: d === 0 ? 'Today' : dt.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
+      projectedCash: val,
+    });
+  }
+
+  return {
+    points,
+    endingCash: points[points.length - 1]?.projectedCash ?? startingLiquidCash,
+    minCash,
+    projectedMonthlyInflow: monthlyInflow,
+    projectedMonthlyOutflow: monthlyOutflow,
+  };
+}
+
+export interface DetectedRecurringMerchant {
+  merchantKey: string;
+  displayTitle: string;
+  typicalAmount: number;
+  occurrences: number;
+  lastDate: string;
+  category: string;
+}
+
+/**
+ * Scans transaction history to detect recurring merchants not yet tracked as active subscriptions.
+ */
+export function detectRecurringMerchants(
+  transactions: Transaction[],
+  existingSubscriptions: SubscriptionItem[]
+): DetectedRecurringMerchant[] {
+  const existingNames = new Set(
+    existingSubscriptions.map((s) => s.merchantName.toLowerCase())
+  );
+  const groups = new Map<string, Transaction[]>();
+
+  for (const tx of transactions) {
+    if (tx.type !== 'expense') continue;
+    const key = tx.title.trim().toLowerCase().replace(/\s+#?\d+$/, '');
+    if (existingNames.has(key)) continue;
+    const list = groups.get(key) ?? [];
+    list.push(tx);
+    groups.set(key, list);
+  }
+
+  const detected: DetectedRecurringMerchant[] = [];
+  for (const [key, list] of groups.entries()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => b.date.localeCompare(a.date));
+    const avg = roundMoney(list.reduce((s, t) => addMoney(s, t.amount), 0) / list.length);
+    const consistentAmount = list.every((t) => Math.abs(t.amount - avg) <= avg * 0.15);
+    if (!consistentAmount) continue;
+
+    detected.push({
+      merchantKey: key,
+      displayTitle: sorted[0].title,
+      typicalAmount: avg,
+      occurrences: list.length,
+      lastDate: sorted[0].date,
+      category: sorted[0].category,
+    });
+  }
+
+  return detected.sort((a, b) => b.occurrences - a.occurrences);
+}
+
+export interface ScenarioProjection {
+  years: number;
+  baselineCorpus: number;
+  simulatedCorpus: number;
+  deltaCorpus: number;
+  points: Array<{ label: string; baseline: number; simulated: number }>;
+}
+
+/**
+ * Financial Scenario Simulator (Phase 4 #4): models savings boost, expected return, and inflation.
+ */
+export function simulateWealthScenario(params: {
+  startingWealth: number;
+  monthlyContribution: number;
+  extraMonthlySaving: number;
+  annualReturnPct: number;
+  inflationPct: number;
+  years: number;
+}): ScenarioProjection {
+  const { startingWealth, monthlyContribution, extraMonthlySaving, annualReturnPct, inflationPct, years } =
+    params;
+
+  const realAnnualRate = (1 + annualReturnPct / 100) / (1 + inflationPct / 100) - 1;
+  const monthlyRate = realAnnualRate / 12;
+
+  let base = startingWealth;
+  let sim = startingWealth;
+  const points: Array<{ label: string; baseline: number; simulated: number }> = [
+    { label: 'Now', baseline: roundMoney(base), simulated: roundMoney(sim) },
+  ];
+
+  for (let y = 1; y <= years; y++) {
+    for (let m = 0; m < 12; m++) {
+      base = base * (1 + monthlyRate) + monthlyContribution;
+      sim = sim * (1 + monthlyRate) + monthlyContribution + extraMonthlySaving;
+    }
+    points.push({
+      label: `Y${y}`,
+      baseline: roundMoney(base),
+      simulated: roundMoney(sim),
+    });
+  }
+
+  return {
+    years,
+    baselineCorpus: roundMoney(base),
+    simulatedCorpus: roundMoney(sim),
+    deltaCorpus: subMoney(roundMoney(sim), roundMoney(base)),
+    points,
+  };
+}
+
+export interface CashflowItem {
+  date: string;
+  amount: number;
+}
+
 export function computeXIRR(cashflows: CashflowItem[]): number | null {
   if (cashflows.length < 2) return null;
   const hasPos = cashflows.some((c) => c.amount > 0);
@@ -473,16 +756,12 @@ export function computeXIRR(cashflows: CashflowItem[]): number | null {
       dNpv -= (t * sorted[i].amount) / (factor * base);
     }
 
-    if (Math.abs(npv) < 1e-4) {
-      return Number((rate * 100).toFixed(2));
-    }
+    if (Math.abs(npv) < 1e-4) return Number((rate * 100).toFixed(2));
     if (Math.abs(dNpv) < 1e-8) break;
 
     const nextRate = rate - npv / dNpv;
     if (!Number.isFinite(nextRate) || nextRate <= -0.99 || nextRate > 10) break;
-    if (Math.abs(nextRate - rate) < 1e-6) {
-      return Number((nextRate * 100).toFixed(2));
-    }
+    if (Math.abs(nextRate - rate) < 1e-6) return Number((nextRate * 100).toFixed(2));
     rate = nextRate;
   }
 
@@ -499,8 +778,8 @@ export function computePortfolioXIRR(
     date: tr.date,
     amount:
       tr.side === 'buy' || tr.side === 'sip'
-        ? -(tr.shares * tr.price)
-        : tr.shares * tr.price,
+        ? -addMoney(computeTradeValue(tr.shares, tr.price), tr.fee ?? 0)
+        : subMoney(computeTradeValue(tr.shares, tr.price), tr.fee ?? 0),
   }));
   flows.push({ date: asOfDateISO, amount: totalMarketValue });
   return computeXIRR(flows);

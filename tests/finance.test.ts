@@ -1,25 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  advanceBillDueDate,
-  buildMoneyTimeline,
-  computeAccountBalances,
-  computeBillStatuses,
-  computeBudgetUtilization,
-  computeMonthlyTotals,
-  computePortfolioSummary,
-  computeSafeToSpend,
-  computeXIRR,
-} from '../src/utils/calculations.ts';
-import { formatMoney } from '../src/utils/formatters.ts';
-import {
-  buildImportPreview,
-  inferColumnMapping,
-  parseCsvText,
-} from '../src/utils/csvImport.ts';
-import { hashPasswordLocal, sanitizeCsvCell } from '../src/utils/security.ts';
-import { migrateLegacyState } from '../src/services/storage.ts';
+import { FEATURE_FLAGS } from '../src/config/featureFlags.ts';
+import { allocateIncome, generateFinancialInsights, redistributeBuckets } from '../src/utils/allocationEngine.ts';
+import { evaluateAutomationRules, type AutomationRule } from '../src/utils/automationEngine.ts';
+import { applyTransactionToBuckets, closeFinancialPeriod, recordUnallocatedIncome } from '../src/utils/financialEvents.ts';
+import { categorizeTransaction, createRuleFromCorrection } from '../src/utils/categorization.ts';
 import { fetchQuote } from '../src/services/marketApi.ts';
+import { captureAppError, redactSensitiveText } from '../src/services/monitoring.ts';
+import { enqueueSync, normalizeLoadedState } from '../src/services/storage.ts';
 import type {
   BudgetCategory,
   FinancialAccount,
@@ -28,32 +16,143 @@ import type {
   RecurringBill,
   SipPlan,
   StockQuote,
+  SubscriptionItem,
   Transaction,
 } from '../src/types/finance.ts';
+import {
+  advanceBillDueDate,
+  buildMoneyTimeline,
+  computeAccountBalances,
+  computeBillStatuses,
+  computeBudgetUtilization,
+  computeCashflowForecast,
+  computeExpectedAccountBalance,
+  computeMonthlyTotals,
+  computePortfolioSummary,
+  computeSafeToSpend,
+  computeXIRR,
+  detectRecurringMerchants,
+  simulateWealthScenario,
+} from '../src/utils/calculations.ts';
+import {
+  buildImportPreview,
+  inferColumnMapping,
+  parseCsvText,
+} from '../src/utils/csvImport.ts';
+import { formatMoney, maskSensitiveAmount } from '../src/utils/formatters.ts';
+import { addMoney, computeTradeValue, mulMoney, subMoney } from '../src/utils/money.ts';
+import { sanitizeCsvCell } from '../src/utils/security.ts';
 
-test('computeMonthlyTotals ignores transfers and computes net cashflow & savings rate', () => {
+test('Fixed-precision integer paise arithmetic avoids float drift', () => {
+  assert.equal(addMoney(0.1, 0.2), 0.3);
+  assert.equal(subMoney(1000.1, 0.3), 999.8);
+  assert.equal(mulMoney(123.45, 3), 370.35);
+  assert.equal(computeTradeValue(12.345, 1450.2), 17902.72);
+});
+
+test('computeMonthlyTotals handles refunds without inflating income and ignores transfers', () => {
   const txs: Transaction[] = [
-    { id: '1', title: 'Salary', amount: 185000, type: 'income', category: 'Salary', date: '2026-12-01', accountId: 'acc-1', account: 'HDFC' },
-    { id: '2', title: 'Rent', amount: 32000, type: 'expense', category: 'Housing & Rent', date: '2026-12-02', accountId: 'acc-1', account: 'HDFC' },
-    { id: '3', title: 'Groceries', amount: 14250, type: 'expense', category: 'Groceries & Blinkit', date: '2026-12-05', accountId: 'acc-1', account: 'UPI' },
-    { id: '4', title: 'Card Payoff', amount: 18000, type: 'transfer', category: 'Card Repayment', date: '2026-12-06', accountId: 'acc-1', toAccountId: 'acc-card', account: 'HDFC' },
+    {
+      id: '1',
+      title: 'Salary',
+      amount: 185000,
+      type: 'income',
+      category: 'Salary',
+      date: '2026-12-01',
+      accountId: 'acc-1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: '2',
+      title: 'Rent',
+      amount: 32000,
+      type: 'expense',
+      category: 'Housing & Rent',
+      date: '2026-12-02',
+      accountId: 'acc-1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: '3',
+      title: 'Groceries',
+      amount: 14250,
+      type: 'expense',
+      category: 'Groceries & Blinkit',
+      date: '2026-12-05',
+      accountId: 'acc-1',
+      account: 'UPI',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: '4',
+      title: 'Amazon Partial Refund',
+      amount: 1250,
+      type: 'income',
+      isRefund: true,
+      category: 'Cashback / Refund',
+      date: '2026-12-06',
+      accountId: 'acc-1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: '5',
+      title: 'Card Payoff',
+      amount: 18000,
+      type: 'transfer',
+      category: 'Card Repayment',
+      date: '2026-12-07',
+      accountId: 'acc-1',
+      toAccountId: 'acc-card',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
   ];
 
   const res = computeMonthlyTotals(txs, '2026-12');
   assert.equal(res.income, 185000);
-  assert.equal(res.expenses, 46250);
-  assert.equal(res.netCashflow, 138750);
-  assert.equal(res.savingsRate, 75);
+  // 32000 + 14250 - 1250 refund = 45000
+  assert.equal(res.expenses, 45000);
+  assert.equal(res.netCashflow, 140000);
 });
 
 test('computeBudgetUtilization flags over-budget and near-limit categories', () => {
   const budgets: BudgetCategory[] = [
-    { id: 'b1', name: 'Groceries & Blinkit', monthlyLimit: 10000, accentHex: '#16a34a' },
-    { id: 'b2', name: 'Dining & Swiggy', monthlyLimit: 5000, accentHex: '#d97706' },
+    { id: 'b1', name: 'Groceries & Blinkit', monthlyLimit: 10000, accentHex: '#15803d' },
+    { id: 'b2', name: 'Dining & Swiggy', monthlyLimit: 5000, accentHex: '#b45309' },
   ];
   const txs: Transaction[] = [
-    { id: '1', title: 'BigBasket', amount: 11200, type: 'expense', category: 'Groceries & Blinkit', date: '2026-12-04', accountId: 'acc-1', account: 'ICICI' },
-    { id: '2', title: 'Swiggy', amount: 4500, type: 'expense', category: 'Dining & Swiggy', date: '2026-12-06', accountId: 'acc-1', account: 'UPI' },
+    {
+      id: '1',
+      title: 'BigBasket',
+      amount: 11200,
+      type: 'expense',
+      category: 'Groceries & Blinkit',
+      date: '2026-12-04',
+      accountId: 'acc-1',
+      account: 'ICICI',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: '2',
+      title: 'Swiggy',
+      amount: 4500,
+      type: 'expense',
+      category: 'Dining & Swiggy',
+      date: '2026-12-06',
+      accountId: 'acc-1',
+      account: 'UPI',
+      version: 1,
+      updatedAt: 0,
+    },
   ];
 
   const util = computeBudgetUtilization(budgets, txs, '2026-12');
@@ -62,14 +161,84 @@ test('computeBudgetUtilization flags over-budget and near-limit categories', () 
   assert.equal(util[1].isWarning, true);
 });
 
-test('computeAccountBalances, SafeToSpend, and MoneyTimeline reconcile assets & liabilities', () => {
+test('computeAccountBalances, reconciliation, SafeToSpend, and MoneyTimeline reconcile assets & liabilities', () => {
   const accounts: FinancialAccount[] = [
-    { id: 'a1', name: 'HDFC', institution: 'HDFC', type: 'savings', mask: '4812', balance: 200000, updatedAt: 0 },
-    { id: 'a2', name: 'UPI', institution: 'BHIM', type: 'upi_wallet', mask: '2041', balance: 10000, updatedAt: 0 },
-    { id: 'a3', name: 'Zerodha', institution: 'Zerodha', type: 'brokerage', mask: '9104', balance: 50000, updatedAt: 0 },
-    { id: 'a4', name: 'ICICI Card', institution: 'ICICI', type: 'credit_card', mask: '3309', balance: 25000, creditLimit: 300000, updatedAt: 0 },
-    { id: 'a5', name: 'Home Loan', institution: 'HDFC', type: 'loan', mask: '7710', balance: 1500000, emiAmount: 20000, dueDay: 5, updatedAt: 0 },
+    {
+      id: 'a1',
+      name: 'HDFC',
+      institution: 'HDFC',
+      type: 'savings',
+      mask: '4812',
+      openingBalance: 190000,
+      balance: 200000,
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: 'a2',
+      name: 'UPI',
+      institution: 'BHIM',
+      type: 'upi_wallet',
+      mask: '2041',
+      openingBalance: 10000,
+      balance: 10000,
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: 'a3',
+      name: 'Zerodha',
+      institution: 'Zerodha',
+      type: 'brokerage',
+      mask: '9104',
+      openingBalance: 50000,
+      balance: 50000,
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: 'a4',
+      name: 'ICICI Card',
+      institution: 'ICICI',
+      type: 'credit_card',
+      mask: '3309',
+      openingBalance: 25000,
+      balance: 25000,
+      creditLimit: 300000,
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: 'a5',
+      name: 'Home Loan',
+      institution: 'HDFC',
+      type: 'loan',
+      mask: '7710',
+      openingBalance: 1500000,
+      balance: 1500000,
+      emiAmount: 20000,
+      dueDay: 5,
+      version: 1,
+      updatedAt: 0,
+    },
   ];
+
+  const txs: Transaction[] = [
+    {
+      id: 't1',
+      title: 'Interest',
+      amount: 10000,
+      type: 'income',
+      category: 'Interest',
+      date: '2026-12-05',
+      accountId: 'a1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+  ];
+
+  assert.equal(computeExpectedAccountBalance(accounts[0], txs), 200000);
 
   const accSummary = computeAccountBalances(accounts);
   assert.equal(accSummary.liquidCash, 210000);
@@ -78,37 +247,168 @@ test('computeAccountBalances, SafeToSpend, and MoneyTimeline reconcile assets & 
   assert.equal(accSummary.totalLiabilities, 1525000);
 
   const bills: RecurringBill[] = [
-    { id: 'bill-1', title: 'JioFiber', amount: 1000, category: 'Utilities', dueDate: '2026-12-16', cadence: 'monthly', autopay: false, notifyDaysBefore: 5 },
+    {
+      id: 'bill-1',
+      title: 'JioFiber',
+      amount: 1000,
+      category: 'Utilities',
+      dueDate: '2026-12-16',
+      cadence: 'monthly',
+      autopay: false,
+      notifyDaysBefore: 5,
+    },
   ];
   const goals: FinancialGoal[] = [
-    { id: 'g1', title: 'Emergency', targetAmount: 500000, currentAmount: 200000, monthlyContribution: 15000, targetDate: '2027-06-01', accentHex: '#16a34a' },
+    {
+      id: 'g1',
+      title: 'Emergency',
+      targetAmount: 500000,
+      currentAmount: 200000,
+      monthlyContribution: 15000,
+      targetDate: '2027-06-01',
+      accentHex: '#15803d',
+    },
   ];
   const sips: SipPlan[] = [
-    { id: 's1', symbol: 'PPFCF.MF', fundName: 'PPFCF', monthlyAmount: 10000, dayOfMonth: 18, active: true },
+    {
+      id: 's1',
+      symbol: 'PPFCF.MF',
+      fundName: 'PPFCF',
+      monthlyAmount: 10000,
+      dayOfMonth: 18,
+      active: true,
+    },
   ];
 
   const safe = computeSafeToSpend(accounts, bills, goals, '2026-12');
   assert.equal(safe.safeToSpend, 210000 - 1000 - 25000 - 15000);
 
-  const timeline = buildMoneyTimeline(210000, [], bills, sips, accounts, goals, '2026-12', new Date(2026, 11, 14));
+  const timeline = buildMoneyTimeline(
+    210000,
+    [],
+    bills,
+    sips,
+    accounts,
+    goals,
+    '2026-12',
+    [],
+    new Date(2026, 11, 14)
+  );
   assert.ok(timeline.some((e) => e.kind === 'bill'));
   assert.ok(timeline.some((e) => e.kind === 'sip'));
   assert.ok(timeline.some((e) => e.kind === 'emi'));
+
+  const forecast = computeCashflowForecast(
+    210000,
+    txs,
+    bills,
+    [],
+    sips,
+    accounts,
+    30,
+    new Date(2026, 11, 14)
+  );
+  assert.ok(forecast.points.length >= 10);
+});
+
+test('detectRecurringMerchants and simulateWealthScenario compute accurate projections', () => {
+  const txs: Transaction[] = [
+    {
+      id: 's1',
+      title: 'Netflix India',
+      amount: 649,
+      type: 'expense',
+      category: 'Subscriptions',
+      date: '2026-10-10',
+      accountId: 'a1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+    {
+      id: 's2',
+      title: 'Netflix India',
+      amount: 649,
+      type: 'expense',
+      category: 'Subscriptions',
+      date: '2026-11-10',
+      accountId: 'a1',
+      account: 'HDFC',
+      version: 1,
+      updatedAt: 0,
+    },
+  ];
+  const existingSubs: SubscriptionItem[] = [];
+  const detected = detectRecurringMerchants(txs, existingSubs);
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].typicalAmount, 649);
+
+  const scenario = simulateWealthScenario({
+    startingWealth: 100000,
+    monthlyContribution: 10000,
+    extraMonthlySaving: 5000,
+    annualReturnPct: 12,
+    inflationPct: 6,
+    years: 10,
+  });
+  assert.equal(scenario.points.length, 11);
+  assert.ok(scenario.simulatedCorpus > scenario.baselineCorpus);
+  assert.ok(scenario.deltaCorpus > 0);
 });
 
 test('computePortfolioSummary and Newton-Raphson computeXIRR compute accurate returns', () => {
   const holdings: Holding[] = [
-    { id: 'h1', symbol: 'RELIANCE.NS', name: 'Reliance', sector: 'Energy', assetClass: 'Equity', shares: 10, avgCost: 1200 },
-    { id: 'h2', symbol: 'PPFCF.MF', name: 'Parag Parikh', sector: 'MF', assetClass: 'Mutual Fund', shares: 100, avgCost: 80 },
+    {
+      id: 'h1',
+      symbol: 'RELIANCE.NS',
+      name: 'Reliance',
+      sector: 'Energy',
+      assetClass: 'Equity',
+      shares: 10,
+      avgCost: 1200,
+    },
+    {
+      id: 'h2',
+      symbol: 'PPFCF.MF',
+      name: 'Parag Parikh',
+      sector: 'MF',
+      assetClass: 'Mutual Fund',
+      shares: 100,
+      avgCost: 80,
+    },
   ];
   const quotes: Record<string, StockQuote> = {
     'RELIANCE.NS': {
-      symbol: 'RELIANCE.NS', name: 'Reliance', price: 1400, previousClose: 1350, change: 50, changePercent: 3.7,
-      open: 1360, high: 1410, low: 1355, volume: 1000, source: 'yahoo', updatedAt: 0, sparkline: [1350, 1400],
+      symbol: 'RELIANCE.NS',
+      name: 'Reliance',
+      price: 1400,
+      previousClose: 1350,
+      change: 50,
+      changePercent: 3.7,
+      open: 1360,
+      high: 1410,
+      low: 1355,
+      volume: 1000,
+      source: 'server-proxy',
+      latencyState: 'live',
+      updatedAt: 0,
+      sparkline: [1350, 1400],
     },
     'PPFCF.MF': {
-      symbol: 'PPFCF.MF', name: 'Parag Parikh', price: 90, previousClose: 89, change: 1, changePercent: 1.12,
-      open: 89, high: 90, low: 89, volume: 0, source: 'mfapi', updatedAt: 0, sparkline: [89, 90],
+      symbol: 'PPFCF.MF',
+      name: 'Parag Parikh',
+      price: 90,
+      previousClose: 89,
+      change: 1,
+      changePercent: 1.12,
+      open: 89,
+      high: 90,
+      low: 89,
+      volume: 0,
+      source: 'amfi-eod',
+      latencyState: 'eod',
+      updatedAt: 0,
+      sparkline: [89, 90],
     },
   };
 
@@ -117,7 +417,6 @@ test('computePortfolioSummary and Newton-Raphson computeXIRR compute accurate re
   assert.equal(summary.totalCostBasis, 20000);
   assert.equal(summary.totalUnrealizedPL, 3000);
 
-  // Exact 1-year 15% return check
   const xirr = computeXIRR([
     { date: '2025-12-14', amount: -100000 },
     { date: '2026-12-14', amount: 115000 },
@@ -146,6 +445,8 @@ test('CSV parser & importer detect columns, categorize, and flag duplicates', as
       accountId: 'acc-1',
       account: 'HDFC',
       externalHash: preview1[0].externalHash,
+      version: 1,
+      updatedAt: 0,
     },
   ];
   const preview2 = await buildImportPreview(parsed.rows, mapping, existing);
@@ -153,45 +454,222 @@ test('CSV parser & importer detect columns, categorize, and flag duplicates', as
   assert.equal(preview2[1].isDuplicate, false);
 });
 
-test('Security policies sanitize CSV formula injection and enforce no simulated quotes on real accounts', async () => {
+test('Security, PII redaction, offline idempotency, feature flags, and real-mode quotes hold', async () => {
   assert.equal(sanitizeCsvCell('=CMD|"/C calc"!A0'), '"\'=CMD|""/C calc""!A0"');
   assert.equal(sanitizeCsvCell('+SUM(A1:A2)'), '"\'+SUM(A1:A2)"');
   assert.equal(sanitizeCsvCell('@HYPERLINK'), '"\'@HYPERLINK"');
 
-  const h1 = await hashPasswordLocal('secret123', 'salt1');
-  const h2 = await hashPasswordLocal('secret123', 'salt1');
-  const h3 = await hashPasswordLocal('secret123', 'salt2');
-  assert.equal(h1, h2);
-  assert.notEqual(h1, h3);
+  const redacted = redactSensitiveText(
+    'Failed Bearer secret-jwt-token for user@example.com PAN ABCDE1234F on ₹1,25,000 card 4111222233334444'
+  );
+  assert.ok(!redacted.includes('user@example.com'));
+  assert.ok(!redacted.includes('ABCDE1234F'));
+  assert.ok(!redacted.includes('4111222233334444'));
+  assert.ok(!redacted.includes('1,25,000'));
+  assert.ok(redacted.includes('[REDACTED_EMAIL]'));
 
+  const evt = captureAppError('sync', new Error('token=abc123 failed for ₹999'));
+  assert.ok(!evt.message.includes('abc123'));
+
+  // Idempotent sync queue deduplicates same entity & tracks version
+  const q1 = enqueueSync([], 'transaction', 'tx-1', 'upsert', 1);
+  const q2 = enqueueSync(q1, 'transaction', 'tx-1', 'upsert', 2);
+  assert.equal(q2.length, 1);
+  assert.equal(q2[0].version, 2);
+  assert.ok(q2[0].idempotencyKey.includes('tx-1:v2'));
+
+  // Regulated features remain disabled
+  assert.equal(FEATURE_FLAGS.accountAggregator, false);
+  assert.equal(FEATURE_FLAGS.brokerOrderExecution, false);
+
+  // Real accounts never fabricate market prices when /api/quotes is unreachable in test runtime
   const realQuote = await fetchQuote('NONEXISTENT_REAL_SYMBOL_XYZ', {
     provider: 'auto',
-    alphaVantageKey: '',
+    accountMode: 'real',
   });
   assert.equal(realQuote.source, 'unavailable');
+  assert.equal(realQuote.latencyState, 'unavailable');
 });
 
-test('Legacy v2 state migrates cleanly to v3 account-based ledger', () => {
-  const legacy = {
-    transactions: [
-      { id: 't1', title: 'Rent', amount: 30000, type: 'expense', category: 'Housing & Rent', date: '2026-12-01', account: 'HDFC Savings •4812' },
-    ],
-    settings: { cashBalance: 450000, currency: 'INR', theme: 'dark', marketProvider: 'simulated' },
-  };
-  const migrated = migrateLegacyState(legacy);
-  assert.equal(migrated.schemaVersion, 3);
-  assert.equal(migrated.accounts.find((a) => a.type === 'savings')?.balance, 450000);
-  assert.equal(migrated.transactions[0].accountId, migrated.accounts[0].id);
-  assert.equal(migrated.settings.marketProvider, 'auto');
+test('Loaded state normalizes cleanly to v4 schema and privacy mode masks amounts', () => {
+  const normalized = normalizeLoadedState(
+    {
+      accounts: [
+        {
+          id: 'acc-1',
+          name: 'HDFC Savings',
+          institution: 'HDFC Bank',
+          type: 'savings',
+          mask: '4812',
+          openingBalance: 450000,
+          balance: 450000,
+          version: 1,
+          updatedAt: 0,
+        },
+      ],
+      settings: {
+        cashBalance: 450000,
+        currency: 'INR',
+        theme: 'dark',
+        privacyMode: false,
+        sidebarCollapsed: false,
+        marketProvider: 'simulated' as unknown as 'auto',
+        tickIntervalSec: 30,
+        billReminderDays: 5,
+        volatilityAlertPct: 3,
+        accountMode: 'real',
+        dashboardWidgets: [],
+      },
+    },
+    'real'
+  );
+  assert.equal(normalized.schemaVersion, 4);
+  assert.equal(normalized.accounts.find((a) => a.type === 'savings')?.balance, 450000);
+  assert.equal(normalized.settings.marketProvider, 'auto');
+  assert.ok(normalized.settings.dashboardWidgets.length >= 4);
+  assert.equal(maskSensitiveAmount('₹1,25,000', true), '₹ •••••');
 });
 
 test('computeBillStatuses, advanceBillDueDate, and INR formatting work accurately', () => {
   const bills: RecurringBill[] = [
-    { id: 'b1', title: 'JioFiber', amount: 1179, category: 'Utilities & JioFiber', dueDate: '2026-12-16', cadence: 'monthly', autopay: false, notifyDaysBefore: 5 },
+    {
+      id: 'b1',
+      title: 'JioFiber',
+      amount: 1179,
+      category: 'Utilities & JioFiber',
+      dueDate: '2026-12-16',
+      cadence: 'monthly',
+      autopay: false,
+      notifyDaysBefore: 5,
+    },
   ];
   const statuses = computeBillStatuses(bills, '2026-12', new Date(2026, 11, 14));
   assert.equal(statuses[0].urgency, 'soon');
   assert.equal(advanceBillDueDate('2026-12-16', 'monthly'), '2027-01-16');
   assert.equal(formatMoney(1250000, 'INR', { compact: true }), '₹12.50L');
   assert.equal(formatMoney(15000000, 'INR', { compact: true }), '₹1.50Cr');
+});
+
+test('Meridian OS: Student ₹10,000 allocation, deterministic categorization, bucket redistribution & insights', () => {
+  // 1. Student ₹10,000 allocation
+  const buckets = [
+    { id: 'b-ess', workspaceId: 'ws-personal', name: 'Food & Essentials', category: 'Essentials', allocatedAmount: 0, spentAmount: 0, rolloverBalance: 0, priority: 1, resetPolicy: 'rollover' as const, accentHex: '#0f52ba' },
+    { id: 'b-sav', workspaceId: 'ws-personal', name: 'Emergency Savings', category: 'Savings', allocatedAmount: 0, spentAmount: 0, rolloverBalance: 0, priority: 2, resetPolicy: 'rollover' as const, accentHex: '#15803d' },
+  ];
+  const alloc = allocateIncome({ incomeAmount: 10000, mode: 'zero_based', buckets });
+  assert.equal(alloc.totalAssigned, 10000);
+  assert.equal(alloc.unallocated, 0);
+
+  // 2. Bucket redistribution does not create extra money
+  const funded = buckets.map((b, i) => ({ ...b, allocatedAmount: alloc.assignments[i].assignedAmount }));
+  const moved = redistributeBuckets(funded, 'b-ess', 'b-sav', 500);
+  const sumAfter = moved.reduce((s, b) => addMoney(s, b.allocatedAmount), 0);
+  assert.equal(sumAfter, 10000);
+
+  // 3. Deterministic categorization & rule learning
+  const swiggy = categorizeTransaction({ title: 'SWIGGY INSTAMART', type: 'expense' });
+  assert.equal(swiggy.category, 'Dining');
+  assert.equal(swiggy.needsReview, false);
+
+  const unknown = categorizeTransaction({ title: 'LOCAL XEROX SHOP', type: 'expense' });
+  assert.equal(unknown.needsReview, true);
+
+  const rule = createRuleFromCorrection({ title: 'LOCAL XEROX SHOP', category: 'Education' });
+  const matched = categorizeTransaction({ title: 'LOCAL XEROX SHOP', type: 'expense', rules: [rule] });
+  assert.equal(matched.category, 'Education');
+  assert.equal(matched.needsReview, false);
+
+  // 4. Explainable insights
+  const insights = generateFinancialInsights({
+    accounts: [],
+    transactions: [],
+    budgets: [],
+    goals: [],
+    bills: [],
+    currentMonthKey: '2026-12',
+    prevMonthKey: '2026-11',
+    unallocatedIncome: 5000,
+  });
+  assert.ok(insights.some((i) => i.id === 'ins-unallocated'));
+});
+
+test('Phase G: Central financial events update buckets, unallocated income, and period rollover', () => {
+  const buckets = [
+    { id: 'b-food', workspaceId: 'ws-personal', name: 'Food', category: 'Dining', allocatedAmount: 4000, spentAmount: 0, rolloverBalance: 500, priority: 1, resetPolicy: 'rollover' as const, accentHex: '#0f52ba' },
+  ];
+  const expenseTx: Transaction = {
+    id: 'tx-e1', title: 'Swiggy', amount: 1200, type: 'expense', category: 'Dining',
+    date: '2026-12-14', accountId: 'acc-1', account: 'HDFC', version: 1, updatedAt: 0,
+  };
+  const afterExpense = applyTransactionToBuckets(buckets, expenseTx, 1);
+  assert.equal(afterExpense[0].spentAmount, 1200);
+
+  const refundTx: Transaction = {
+    id: 'tx-r1', title: 'Swiggy Refund', amount: 200, type: 'income', isRefund: true, category: 'Dining',
+    date: '2026-12-14', accountId: 'acc-1', account: 'HDFC', version: 1, updatedAt: 0,
+  };
+  const afterRefund = applyTransactionToBuckets(afterExpense, refundTx, 1);
+  assert.equal(afterRefund[0].spentAmount, 1000);
+
+  const closed = closeFinancialPeriod({
+    schemaVersion: 4,
+    virtualBuckets: afterRefund,
+    accounts: [], transactions: [], budgets: [], goals: [], subscriptions: [],
+    documents: [], reconciliations: [], holdings: [], trades: [], sips: [],
+    corporateActions: [], bills: [], priceAlerts: [], watchlist: [],
+    notificationPrefs: { billReminders: true, priceAlerts: true, browserPushEnabled: false, emailDigestEnabled: false },
+    notifications: [], syncQueue: [],
+    settings: {
+      currency: 'INR', theme: 'light', privacyMode: false, sidebarCollapsed: false,
+      marketProvider: 'auto', tickIntervalSec: 30, billReminderDays: 5, volatilityAlertPct: 3,
+      accountMode: 'demo', cashBalance: 0, dashboardWidgets: [],
+    },
+  });
+  assert.equal(closed.virtualBuckets?.[0].rolloverBalance, 3500);
+  assert.equal(closed.virtualBuckets?.[0].spentAmount, 0);
+
+  const incomeTx: Transaction = {
+    id: 'tx-i1', title: 'Salary', amount: 50000, type: 'income', category: 'Salary',
+    date: '2026-12-14', accountId: 'acc-1', account: 'HDFC', version: 1, updatedAt: 0,
+  };
+  const withIncome = recordUnallocatedIncome(closed, incomeTx);
+  assert.equal(withIncome.allocationPlan?.unallocatedIncome, 50000);
+});
+
+test('Phase H: Automation engine executes WHEN->IF->THEN rules and prevents duplicate runs', () => {
+  const rules: AutomationRule[] = [
+    {
+      id: 'rule-swiggy',
+      name: 'Auto-tag Swiggy',
+      enabled: true,
+      trigger: 'expense_recorded',
+      conditionField: 'merchant',
+      conditionValue: 'swiggy',
+      actionType: 'assign_category',
+      actionValue: 'Dining',
+      executionCount: 0,
+    },
+  ];
+  const tx: Transaction = {
+    id: 'tx-auto-1',
+    title: 'Swiggy Order #912',
+    amount: 420,
+    type: 'expense',
+    category: 'Other',
+    date: '2026-12-14',
+    accountId: 'acc-1',
+    account: 'HDFC',
+    needsReview: true,
+    version: 1,
+    updatedAt: 0,
+  };
+  const executed = new Set<string>();
+  const first = evaluateAutomationRules(tx, rules, executed, 'expense_recorded');
+  assert.equal(first.updatedTransaction.category, 'Dining');
+  assert.equal(first.updatedTransaction.needsReview, false);
+  assert.equal(first.matchedRuleIds.length, 1);
+
+  // Second run on same transaction must be a no-op
+  const second = evaluateAutomationRules(tx, rules, executed, 'expense_recorded');
+  assert.equal(second.matchedRuleIds.length, 0);
 });

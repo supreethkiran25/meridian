@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { CurrencyCode } from '../../types/finance';
-import { formatMoney } from '../../utils/formatters';
+import { formatMoney, maskSensitiveAmount } from '../../utils/formatters';
 
 export interface AllocationSlice {
   id: string;
@@ -13,13 +13,17 @@ interface AllocationDonutProps {
   slices: AllocationSlice[];
   currency: CurrencyCode;
   centerLabel: string;
+  privacyMode?: boolean;
 }
 
 export const AllocationDonut: React.FC<AllocationDonutProps> = ({
   slices,
   currency,
   centerLabel,
+  privacyMode = false,
 }) => {
+  const fmt = (val: number, opts?: { compact?: boolean; decimals?: number }) =>
+    maskSensitiveAmount(formatMoney(val, currency, opts), privacyMode);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const total = slices.reduce((sum, s) => sum + Math.max(0, s.value), 0);
 
@@ -102,7 +106,7 @@ export const AllocationDonut: React.FC<AllocationDonutProps> = ({
             {activeSlice ? activeSlice.label : centerLabel}
           </span>
           <span className="tabular" style={{ fontSize: 17, fontWeight: 600, marginTop: 2 }}>
-            {formatMoney(activeSlice ? activeSlice.value : total, currency, {
+            {fmt(activeSlice ? activeSlice.value : total, {
               compact: total >= 100000,
               decimals: 0,
             })}

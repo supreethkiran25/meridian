@@ -1,392 +1,477 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Cloud,
   Download,
+  KeyRound,
   LogOut,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
-  Upload,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
+import { FEATURE_FLAGS } from '../config/featureFlags';
+import {
+  enrollTotpMfa,
+  listMfaFactors,
+  resendVerificationEmail,
+  updateSupabasePassword,
+  verifyTotpMfa,
+  type MfaFactorSummary,
+} from '../services/auth';
 import {
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
 } from '../services/notifications';
 import { isSupabaseConfigured } from '../services/supabaseClient';
 import type {
+  AppRoute,
   AppSettings,
   AuthSession,
   CurrencyCode,
   MarketProviderMode,
+  NotificationDeliveryRecord,
+  NotificationPreferences,
   PersistedLedgerState,
 } from '../types/finance';
 
 interface SettingsViewProps {
   session: AuthSession;
   settings: AppSettings;
+  notificationPrefs: NotificationPreferences;
+  notifications: NotificationDeliveryRecord[];
   fullState: PersistedLedgerState;
   isSyncing: boolean;
+  onNavigate: (route: AppRoute) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateNotificationPrefs: (patch: Partial<NotificationPreferences>) => void;
   onSendTestNotification: () => void;
-  onImportState: (next: PersistedLedgerState) => void;
-  onResetDemoData: () => void;
   onFlushSync: () => void;
-  onOpenAuth: () => void;
+  onResetWorkspace: () => void;
+  onDeleteAccountData: () => void;
   onSignOut: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   session,
   settings,
+  notificationPrefs,
+  notifications,
   fullState,
   isSyncing,
+  onNavigate,
   onUpdateSettings,
+  onUpdateNotificationPrefs,
   onSendTestNotification,
-  onImportState,
-  onResetDemoData,
   onFlushSync,
-  onOpenAuth,
+  onResetWorkspace,
+  onDeleteAccountData,
   onSignOut,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [permState, setPermState] = useState(getBrowserNotificationPermission);
   const [feedback, setFeedback] = useState('');
+  const [mfaFactors, setMfaFactors] = useState<MfaFactorSummary[]>([]);
+  const [mfaEnroll, setMfaEnroll] = useState<{
+    factorId: string;
+    qrCodeSvg: string;
+    secret: string;
+  } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState('');
 
-  const handleEnableNotifications = async () => {
-    const result = await requestBrowserNotificationPermission();
-    setPermState(result);
-    if (result === 'granted') {
-      onUpdateSettings({ notificationsEnabled: true });
-      setFeedback('Browser push notifications enabled.');
-    } else if (result === 'denied') {
-      setFeedback('Permission denied in browser settings; in-app alerts remain active.');
-    } else {
-      onUpdateSettings({ notificationsEnabled: true });
+  useEffect(() => {
+    if (session.provider === 'supabase') {
+      void listMfaFactors().then(setMfaFactors);
     }
+  }, [session.provider]);
+
+  const handleEnablePush = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setPermState(res);
+    onUpdateNotificationPrefs({ browserPushEnabled: res === 'granted' });
+    setFeedback(
+      res === 'granted'
+        ? 'Browser push notifications enabled.'
+        : 'Browser permission not granted; in-app notifications remain active.'
+    );
   };
 
-  const handleExportJSON = () => {
-    const blob = new Blob([JSON.stringify(fullState, null, 2)], { type: 'application/json' });
+  const handleExportAllData = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      user: { userId: session.userId, email: session.email, accountMode: session.accountMode },
+      ledger: fullState,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `meridian-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `meridian-full-export-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const handleImportJSON = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as PersistedLedgerState;
-      if (!Array.isArray(parsed.transactions) || !parsed.settings) {
-        setFeedback('Invalid backup file structure.');
-        return;
-      }
-      onImportState(parsed);
-      setFeedback('Backup imported into IndexedDB.');
-    } catch {
-      setFeedback('Could not parse JSON backup file.');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 22, maxWidth: 840 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 920 }}>
       {feedback && (
         <div
           className="panel"
           style={{
             padding: '12px 18px',
-            background: 'var(--accent-tint)',
             borderColor: 'var(--accent)',
-            fontSize: 13.5,
+            background: 'var(--accent-tint)',
+            fontSize: 13,
           }}
         >
           {feedback}
         </div>
       )}
 
-      {/* Auth & Supabase Sync */}
-      <section className="panel" aria-label="Account and cloud sync">
+      {/* Authentication, MFA & Session Management */}
+      <section className="panel" aria-label="Authentication and MFA">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">Account &amp; offline sync</h2>
+            <h2 className="panel-title">Account, security &amp; MFA</h2>
             <p className="panel-subtitle">
-              {session.fullName} ({session.email}) · Live market feeds only
+              {session.fullName} ({session.email}) ·{' '}
+              {session.accountMode === 'demo' ? 'Password-free Demo Sandbox' : 'Supabase Authenticated'}
             </p>
           </div>
-          <span className="status-pill status-positive">
-            <UserCheck size={12} aria-hidden="true" />
-            Active
+          <span className={`status-pill ${session.accountMode === 'real' ? 'status-positive' : 'status-warning'}`}>
+            <UserCheck size={12} />
+            {session.accountMode === 'real' ? 'Real account' : 'Demo sandbox'}
           </span>
         </div>
 
         <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAuth}>
-              <ShieldCheck size={14} aria-hidden="true" />
-              {session.userId === 'workspace-local' ? 'Sign in / Create account' : 'Switch account'}
-            </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={onFlushSync} disabled={isSyncing}>
-              <RefreshCw size={14} aria-hidden="true" />
-              {isSyncing ? 'Syncing…' : `Sync now (${fullState.syncQueue.length} pending)`}
+              <RefreshCw size={14} />
+              {isSyncing ? 'Syncing…' : `Flush offline queue (${fullState.syncQueue.length})`}
             </button>
-            {session.userId !== 'workspace-local' && (
-              <button type="button" className="btn btn-ghost btn-sm" onClick={onSignOut}>
-                <LogOut size={14} aria-hidden="true" />
-                Sign out
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onSignOut}>
+              <LogOut size={14} /> Sign out
+            </button>
+            {session.isAdmin && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('/admin')}>
+                Open admin console
               </button>
             )}
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 12.5,
-              color: 'var(--text-2)',
-            }}
-          >
-            <Cloud size={15} aria-hidden="true" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-2)' }}>
+            <Cloud size={15} />
             {isSupabaseConfigured
-              ? 'Supabase URL configured — Row-Level Security sync active.'
-              : 'Supabase .env keys not configured — running offline-first local Auth + IndexedDB sync checkpoint.'}
-          </div>
-        </div>
-      </section>
-
-      {/* Market Data & API Integration */}
-      <section className="panel" aria-label="Market data API integration">
-        <div className="panel-header">
-          <div>
-            <h3 className="panel-title">Market data integration</h3>
-            <p className="panel-subtitle">
-              Yahoo Finance, AMFI Mutual Fund NAVs, and Alpha Vantage
-            </p>
-          </div>
-        </div>
-        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-            <div className="field">
-              <label className="field-label" htmlFor="set-provider">
-                Quote provider
-              </label>
-              <select
-                id="set-provider"
-                className="select"
-                value={settings.marketProvider}
-                onChange={(e) =>
-                  onUpdateSettings({ marketProvider: e.target.value as MarketProviderMode })
-                }
-              >
-                <option value="auto">Auto (Yahoo Finance + AMFI NAV + Alpha Vantage)</option>
-                <option value="yahoo">Yahoo Finance + AMFI NAV</option>
-                <option value="alphavantage">Alpha Vantage API</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="set-interval">
-                Refresh cadence
-              </label>
-              <select
-                id="set-interval"
-                className="select"
-                value={settings.tickIntervalSec}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    tickIntervalSec: Number(e.target.value) as AppSettings['tickIntervalSec'],
-                  })
-                }
-              >
-                <option value={5}>Every 5 seconds</option>
-                <option value={15}>Every 15 seconds</option>
-                <option value={30}>Every 30 seconds</option>
-                <option value={0}>Paused (manual refresh)</option>
-              </select>
-            </div>
+              ? 'Supabase Auth & PostgreSQL RLS active.'
+              : 'Supabase .env keys not configured.'}
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="set-av-key">
-              Alpha Vantage API key (optional)
-            </label>
-            <input
-              id="set-av-key"
-              type="password"
-              className="input mono"
-              placeholder="Enter free key from alphavantage.co"
-              value={settings.alphaVantageKey}
-              onChange={(e) => onUpdateSettings({ alphaVantageKey: e.target.value })}
-            />
-          </div>
-        </div>
-      </section>
+          {session.provider === 'supabase' && (
+            <div
+              style={{
+                padding: 14,
+                borderRadius: 10,
+                background: 'var(--bg)',
+                border: '1px solid var(--hairline)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600 }}>
+                  Email status: {session.emailVerified ? 'Verified' : 'Pending verification'}
+                </span>
+                {!session.emailVerified && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      void resendVerificationEmail(session.email)
+                        .then(() => setFeedback('Verification email sent.'))
+                        .catch((e: unknown) => setFeedback(e instanceof Error ? e.message : 'Error'))
+                    }
+                  >
+                    Resend verification email
+                  </button>
+                )}
+              </div>
 
-      {/* Push Notifications */}
-      <section className="panel" aria-label="Push notifications and alerts">
-        <div className="panel-header">
-          <div>
-            <h3 className="panel-title">Push notifications &amp; alerts</h3>
-            <p className="panel-subtitle">
-              Browser notifications for upcoming bills and stock price swings
-            </p>
-          </div>
-          <span className="status-pill status-neutral">Browser status: {permState}</span>
-        </div>
-
-        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleEnableNotifications}>
-              <Bell size={14} aria-hidden="true" />
-              {permState === 'granted' ? 'Notifications active' : 'Enable push notifications'}
-            </button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onSendTestNotification}>
-              Send test alert
-            </button>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-            <div className="field">
-              <label className="field-label" htmlFor="set-bill-days">
-                Bill reminder window (days before due)
-              </label>
-              <input
-                id="set-bill-days"
-                type="number"
-                min="1"
-                max="30"
-                className="input tabular"
-                value={settings.billReminderDays}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    billReminderDays: Math.max(1, parseInt(e.target.value, 10) || 5),
-                  })
-                }
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="set-vol-pct">
-                Stock volatility alert threshold (%)
-              </label>
-              <input
-                id="set-vol-pct"
-                type="number"
-                min="0.5"
-                max="20"
-                step="0.5"
-                className="input tabular"
-                value={settings.volatilityAlertPct}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    volatilityAlertPct: Math.max(0.5, parseFloat(e.target.value) || 2.5),
-                  })
-                }
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Appearance & Currency */}
-      <section className="panel" aria-label="Appearance and display currency">
-        <div className="panel-header">
-          <div>
-            <h3 className="panel-title">Appearance &amp; currency</h3>
-            <p className="panel-subtitle">Theme and display currency</p>
-          </div>
-        </div>
-        <div className="panel-body">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-            <div className="field">
-              <span className="field-label">Interface theme</span>
-              <div className="segmented" style={{ alignSelf: 'flex-start' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="password"
+                  className="input"
+                  style={{ maxWidth: 240 }}
+                  placeholder="New password (min 8 chars)"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
                 <button
                   type="button"
-                  className={`segmented-btn ${settings.theme === 'light' ? 'active' : ''}`}
-                  onClick={() => onUpdateSettings({ theme: 'light' })}
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    void updateSupabasePassword(newPassword)
+                      .then(() => {
+                        setNewPassword('');
+                        setFeedback('Password updated.');
+                      })
+                      .catch((e: unknown) => setFeedback(e instanceof Error ? e.message : 'Error'))
+                  }
                 >
-                  Light
-                </button>
-                <button
-                  type="button"
-                  className={`segmented-btn ${settings.theme === 'dark' ? 'active' : ''}`}
-                  onClick={() => onUpdateSettings({ theme: 'dark' })}
-                >
-                  Dark
+                  <KeyRound size={13} /> Update password
                 </button>
               </div>
-            </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="set-currency">
-                Display currency
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600 }}>
+                    TOTP Multi-Factor Authentication ({mfaFactors.filter((f) => f.status === 'verified').length} active)
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() =>
+                      void enrollTotpMfa()
+                        .then(setMfaEnroll)
+                        .catch((e: unknown) => setFeedback(e instanceof Error ? e.message : 'MFA error'))
+                    }
+                  >
+                    <ShieldCheck size={13} /> Enroll authenticator
+                  </button>
+                </div>
+
+                {mfaEnroll && (
+                  <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div
+                      dangerouslySetInnerHTML={{ __html: mfaEnroll.qrCodeSvg }}
+                      style={{ width: 150, height: 150, background: '#fff', padding: 8, borderRadius: 8 }}
+                    />
+                    <div className="mono" style={{ fontSize: 12 }}>
+                      Secret: {mfaEnroll.secret}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="input mono"
+                        style={{ maxWidth: 180 }}
+                        placeholder="6-digit TOTP code"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          void verifyTotpMfa(mfaEnroll.factorId, totpCode)
+                            .then(() => {
+                              setMfaEnroll(null);
+                              setTotpCode('');
+                              setFeedback('TOTP MFA verified and enabled.');
+                              return listMfaFactors().then(setMfaFactors);
+                            })
+                            .catch((e: unknown) => setFeedback(e instanceof Error ? e.message : 'Invalid code'))
+                        }
+                      >
+                        Verify code
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Notification Preferences & Delivery History */}
+      <section className="panel" aria-label="Notification preferences and history">
+        <div className="panel-header">
+          <div>
+            <h3 className="panel-title">Notification preferences &amp; delivery history</h3>
+            <p className="panel-subtitle">Browser push state: {permState}</p>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleEnablePush()}>
+              <Bell size={14} /> Enable push
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onSendTestNotification}>
+              Test alert
+            </button>
+          </div>
+        </div>
+
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+            {(
+              [
+                ['billReminders', 'Upcoming bill reminders'],
+                ['priceAlerts', 'Stock price & volatility alerts'],
+                ['budgetWarnings', 'Budget overspend alerts'],
+                ['syncAlerts', 'Offline sync status alerts'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={notificationPrefs[key]}
+                  onChange={(e) => onUpdateNotificationPrefs({ [key]: e.target.checked })}
+                  style={{ width: 16, height: 16, accentColor: 'var(--accent)' }}
+                />
+                {label}
               </label>
+            ))}
+          </div>
+
+          <div className="data-table-wrap" style={{ border: '1px solid var(--hairline)', borderRadius: 10 }}>
+            {notifications.length === 0 ? (
+              <div style={{ padding: 16, fontSize: 13, color: 'var(--text-3)' }}>
+                No notifications delivered yet.
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Delivered</th>
+                    <th>Channel</th>
+                    <th>Title</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {notifications.slice(0, 8).map((n) => (
+                    <tr key={n.id}>
+                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                        {new Date(n.deliveredAt).toLocaleTimeString('en-IN')}
+                      </td>
+                      <td>
+                        <span className="status-pill status-neutral">{n.channel}</span>
+                      </td>
+                      <td style={{ fontWeight: 500 }}>{n.title}</td>
+                      <td style={{ color: 'var(--text-2)' }}>{n.body}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Market Providers, Feature Flags, Privacy & Display */}
+      <section className="panel" aria-label="Workspace preferences and feature gates">
+        <div className="panel-header">
+          <div>
+            <h3 className="panel-title">Workspace, privacy &amp; market data</h3>
+            <p className="panel-subtitle">Theme, currency, privacy mask, and licensed integrations</p>
+          </div>
+        </div>
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="form-grid-3">
+            <div className="field">
+              <label className="field-label" htmlFor="set-theme">Theme</label>
               <select
-                id="set-currency"
+                id="set-theme"
+                className="select"
+                value={settings.theme}
+                onChange={(e) => onUpdateSettings({ theme: e.target.value as AppSettings['theme'] })}
+              >
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="set-cur">Currency</label>
+              <select
+                id="set-cur"
                 className="select"
                 value={settings.currency}
                 onChange={(e) => onUpdateSettings({ currency: e.target.value as CurrencyCode })}
               >
-                <option value="INR">INR (₹) — Indian Rupee</option>
-                <option value="USD">USD ($) — US Dollar</option>
-                <option value="EUR">EUR (€) — Euro</option>
-                <option value="GBP">GBP (£) — British Pound</option>
+                <option value="INR">INR (₹)</option>
+                <option value="USD">USD ($)</option>
+                <option value="EUR">EUR (€)</option>
+                <option value="GBP">GBP (£)</option>
               </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="set-mkt">Market provider</label>
+              <select
+                id="set-mkt"
+                className="select"
+                value={settings.marketProvider}
+                onChange={(e) => onUpdateSettings({ marketProvider: e.target.value as MarketProviderMode })}
+              >
+                <option value="auto">Auto (AMFI + Twelve Data + Alpha Vantage)</option>
+                <option value="amfi">AMFI India EOD NAV</option>
+                <option value="twelvedata">Twelve Data (Server key)</option>
+                <option value="alphavantage">Alpha Vantage (Server key)</option>
+              </select>
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              background: 'var(--bg)',
+              border: '1px solid var(--hairline)',
+              fontSize: 12.5,
+              color: 'var(--text-2)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            <div>
+              <strong>Account Aggregator (RBI AA):</strong>{' '}
+              {FEATURE_FLAGS.accountAggregator ? 'Enabled' : 'Disabled pending licensed FIP/AA onboarding'}
+            </div>
+            <div>
+              <strong>Broker Execution APIs:</strong>{' '}
+              {FEATURE_FLAGS.brokerOrderExecution ? 'Enabled' : 'Disabled — analytics & tracking only'}
             </div>
           </div>
         </div>
       </section>
 
-      {/* Local Storage */}
-      <section className="panel" aria-label="Local storage management">
+      {/* Data Export & Account Deletion */}
+      <section className="panel" aria-label="Data export and account deletion">
         <div className="panel-header">
           <div>
-            <h3 className="panel-title">Local IndexedDB store</h3>
-            <p className="panel-subtitle">
-              Export, import, or reset account-scoped data
-            </p>
+            <h3 className="panel-title">Financial data export &amp; account deletion</h3>
+            <p className="panel-subtitle">Download complete JSON archive or permanently purge stored records</p>
           </div>
         </div>
-        <div className="panel-body" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportJSON}>
-            <Download size={14} aria-hidden="true" />
-            Export JSON backup
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={14} aria-hidden="true" />
-            Import backup
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportJSON}
-            style={{ display: 'none' }}
-          />
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => {
-              onResetDemoData();
-              setFeedback('Reset current account ledger.');
-            }}
-          >
-            <RotateCcw size={14} aria-hidden="true" />
-            Reset account data
-          </button>
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportAllData}>
+              <Download size={14} /> Export complete financial archive (JSON)
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onResetWorkspace}>
+              Reset workspace
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid var(--hairline)' }}>
+            <input
+              className="input"
+              style={{ maxWidth: 260 }}
+              placeholder='Type "DELETE" to purge all data'
+              value={confirmDelete}
+              onChange={(e) => setConfirmDelete(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={confirmDelete !== 'DELETE'}
+              onClick={() => {
+                setConfirmDelete('');
+                onDeleteAccountData();
+              }}
+            >
+              <Trash2 size={14} /> Delete all financial data
+            </button>
+          </div>
         </div>
       </section>
     </div>

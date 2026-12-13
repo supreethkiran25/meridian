@@ -16,7 +16,7 @@ interface TransactionModalProps {
   accounts: FinancialAccount[];
   currency: CurrencyCode;
   editingTransaction: Transaction | null;
-  onSave: (tx: Omit<Transaction, 'id'>, existingId?: string) => void;
+  onSave: (tx: Omit<Transaction, 'id' | 'version' | 'updatedAt'>, existingId?: string) => void;
   onRequestAddAccount: () => void;
 }
 
@@ -59,6 +59,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '');
   const [toAccountId, setToAccountId] = useState(accounts[1]?.id ?? accounts[0]?.id ?? '');
   const [notes, setNotes] = useState('');
+  const [isRefund, setIsRefund] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -74,6 +75,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         editingTransaction.toAccountId || accounts[1]?.id || accounts[0]?.id || ''
       );
       setNotes(editingTransaction.notes ?? '');
+      setIsRefund(Boolean(editingTransaction.isRefund));
     } else {
       setType('expense');
       setTitle('');
@@ -83,6 +85,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAccountId(accounts[0]?.id ?? '');
       setToAccountId(accounts[1]?.id ?? accounts[0]?.id ?? '');
       setNotes('');
+      setIsRefund(false);
     }
     setError('');
   }, [open, editingTransaction, budgets, accounts, currency]);
@@ -141,6 +144,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         accountId: chosenAcc?.id ?? accountId,
         toAccountId: type === 'transfer' ? toAccountId : undefined,
         account: chosenAcc ? `${chosenAcc.name} •${chosenAcc.mask}` : 'Primary Account',
+        isRefund: type === 'income' ? isRefund : false,
+        idempotencyKey: editingTransaction?.idempotencyKey ?? `tx-${crypto.randomUUID()}`,
         notes: notes.trim() || undefined,
       },
       editingTransaction?.id
@@ -313,6 +318,26 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             onChange={(e) => setNotes(e.target.value)}
           />
         </div>
+
+        {type === 'income' && (
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 13,
+              color: 'var(--text-2)',
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={isRefund}
+              onChange={(e) => setIsRefund(e.target.checked)}
+            />
+            Mark as expense refund / reversal (offsets spend instead of inflating income)
+          </label>
+        )}
 
         {error && <p className="field-error-text">{error}</p>}
 

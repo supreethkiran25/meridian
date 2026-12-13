@@ -1,19 +1,23 @@
 import React, { useState } from 'react';
 import type { CurrencyCode } from '../../types/finance';
 import type { MonthlySeriesPoint } from '../../utils/calculations';
-import { formatMoney } from '../../utils/formatters';
+import { formatMoney, maskSensitiveAmount } from '../../utils/formatters';
 
 interface GroupedBarChartProps {
   data: MonthlySeriesPoint[];
   currency: CurrencyCode;
   height?: number;
+  privacyMode?: boolean;
 }
 
 export const GroupedBarChart: React.FC<GroupedBarChartProps> = ({
   data,
   currency,
   height = 240,
+  privacyMode = false,
 }) => {
+  const fmt = (val: number, opts?: { compact?: boolean; decimals?: number; signed?: boolean }) =>
+    maskSensitiveAmount(formatMoney(val, currency, opts), privacyMode);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
 
   if (data.length === 0) return null;
@@ -79,9 +83,9 @@ export const GroupedBarChart: React.FC<GroupedBarChartProps> = ({
         </div>
 
         <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-2)' }}>
-          {inspected.label}: +{formatMoney(inspected.income, currency, { decimals: 0 })} / -
-          {formatMoney(inspected.expenses, currency, { decimals: 0 })} (Net{' '}
-          {formatMoney(inspected.net, currency, { decimals: 0, signed: true })})
+          {inspected.label}: +{fmt(inspected.income, { decimals: 0 })} / -
+          {fmt(inspected.expenses, { decimals: 0 })} (Net{' '}
+          {fmt(inspected.net, { decimals: 0, signed: true })})
         </div>
       </div>
 
@@ -111,7 +115,7 @@ export const GroupedBarChart: React.FC<GroupedBarChartProps> = ({
                 fontSize="11"
                 fontFamily="var(--mono)"
               >
-                {formatMoney(tick, currency, { compact: true, decimals: 0 })}
+                {fmt(tick, { compact: true, decimals: 0 })}
               </text>
             </g>
           );

@@ -1,41 +1,59 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Bell,
   Briefcase,
-  Compass,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Inbox,
   Landmark,
+  Menu,
   Moon,
+  PieChart,
   Plus,
   Receipt,
+  Search,
   Settings,
   Sun,
+  Target,
   UserCheck,
+  Wallet,
+  X,
+  Zap,
 } from 'lucide-react';
+import { CommandPalette } from './components/CommandPalette';
 import { AccountModal } from './components/modals/AccountModal';
 import { AlertModal } from './components/modals/AlertModal';
 import { AuthModal } from './components/modals/AuthModal';
 import { BillModal } from './components/modals/BillModal';
 import { CorporateActionModal } from './components/modals/CorporateActionModal';
 import { CsvImportModal } from './components/modals/CsvImportModal';
+import { DocumentModal } from './components/modals/DocumentModal';
 import { GoalModal } from './components/modals/GoalModal';
+import { OnboardingModal } from './components/modals/OnboardingModal';
+import { ReconcileModal } from './components/modals/ReconcileModal';
 import { SipModal } from './components/modals/SipModal';
 import { TradeModal } from './components/modals/TradeModal';
 import { TransactionModal } from './components/modals/TransactionModal';
 import {
   restoreSession,
-  signOutSession,
+  signOutAll,
 } from './services/auth';
 import {
   buildUnavailableQuote,
   fetchQuote,
 } from './services/marketApi';
+import { captureAppError } from './services/monitoring';
 import {
   evaluateBillAlerts,
   evaluatePriceAlerts,
   fireBrowserNotification,
 } from './services/notifications';
 import {
+  deleteAllUserData,
   enqueueSync,
   flushOfflineSyncQueue,
   loadPersistedState,
@@ -43,19 +61,24 @@ import {
   savePersistedState,
 } from './services/storage';
 import type {
-  AppNotification,
+  AppRoute,
   AppSettings,
   AssetClass,
   AuthSession,
   CorporateAction,
+  DashboardWidgetConfig,
   FinancialAccount,
+  FinancialDocument,
   FinancialGoal,
-  NavTab,
+  NotificationDeliveryRecord,
+  NotificationPreferences,
   PersistedLedgerState,
   PriceAlert,
   RecurringBill,
+  ReconciliationRecord,
   SipPlan,
   StockQuote,
+  SubscriptionItem,
   Transaction,
 } from './types/finance';
 import {
@@ -65,12 +88,36 @@ import {
   computePortfolioXIRR,
 } from './utils/calculations';
 import type { ImportPreviewRow } from './utils/csvImport';
-import { OverviewView } from './views/OverviewView';
-import { PlanningView } from './views/PlanningView';
-import { PortfolioView } from './views/PortfolioView';
-import { ReportsView } from './views/ReportsView';
-import { SettingsView } from './views/SettingsView';
-import { TransactionsView } from './views/TransactionsView';
+import { addMoney, computeTradeValue, roundMoney, subMoney } from './utils/money';
+import { redistributeBuckets } from './utils/allocationEngine';
+import {
+  applyTransactionToBuckets,
+  closeFinancialPeriod,
+  recordUnallocatedIncome,
+} from './utils/financialEvents';
+import {
+  evaluateAutomationRules,
+  type AutomationRule,
+} from './utils/automationEngine';
+import { createRuleFromCorrection } from './utils/categorization';
+import { useAppRouter } from './utils/router';
+import { AuthScreen } from './views/AuthScreen';
+import { MarketingView } from './views/MarketingView';
+
+const AccountsView = lazy(() => import('./views/AccountsView').then((m) => ({ default: m.AccountsView })));
+const AdminView = lazy(() => import('./views/AdminView').then((m) => ({ default: m.AdminView })));
+const AutomationsView = lazy(() => import('./views/AutomationsView').then((m) => ({ default: m.AutomationsView })));
+const BudgetsView = lazy(() => import('./views/BudgetsView').then((m) => ({ default: m.BudgetsView })));
+const CalendarView = lazy(() => import('./views/CalendarView').then((m) => ({ default: m.CalendarView })));
+const GoalsView = lazy(() => import('./views/GoalsView').then((m) => ({ default: m.GoalsView })));
+const InboxView = lazy(() => import('./views/InboxView').then((m) => ({ default: m.InboxView })));
+const LegalView = lazy(() => import('./views/LegalView').then((m) => ({ default: m.LegalView })));
+const MoneyPlanView = lazy(() => import('./views/MoneyPlanView').then((m) => ({ default: m.MoneyPlanView })));
+const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
+const PortfolioView = lazy(() => import('./views/PortfolioView').then((m) => ({ default: m.PortfolioView })));
+const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ default: m.ReportsView })));
+const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const TransactionsView = lazy(() => import('./views/TransactionsView').then((m) => ({ default: m.TransactionsView })));
 
 function buildRecentMonths(count = 6): {
   currentMonthKey: string;
@@ -92,55 +139,75 @@ function buildRecentMonths(count = 6): {
   };
 }
 
-const NAV_ITEMS: Array<{
-  id: NavTab;
+const APP_NAV_ITEMS: Array<{
+  route: AppRoute;
   label: string;
-  shortLabel: string;
+  hint: string;
+  keywords: string;
   icon: React.FC<{ size?: number; strokeWidth?: number }>;
 }> = [
-  { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: Landmark },
-  { id: 'transactions', label: 'Ledger & Budgets', shortLabel: 'Ledger', icon: Receipt },
-  { id: 'planning', label: 'Accounts & Goals', shortLabel: 'Planning', icon: Compass },
-  { id: 'portfolio', label: 'Wealth', shortLabel: 'Wealth', icon: Briefcase },
-  { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
+  { route: '/app/overview', label: 'Overview', hint: 'See your balances, spending and upcoming bills.', keywords: 'dashboard widgets net worth cash flow', icon: Landmark },
+  { route: '/app/inbox', label: 'Inbox', hint: 'Review transactions and bills that need attention.', keywords: 'uncategorized overdue reminders', icon: Inbox },
+  { route: '/app/transactions', label: 'Transactions', hint: 'Record income and expenses, import statements or save documents.', keywords: 'salary rent payments transfers ledger vault receipts csv', icon: Receipt },
+  { route: '/app/accounts', label: 'Accounts', hint: 'Add bank accounts, cards and loans or check balances against statements.', keywords: 'wallet UPI reconcile brokerage', icon: Wallet },
+  { route: '/app/money-plan', label: 'Money plan', hint: 'Divide your income between bills, savings and everyday spending.', keywords: 'salary buckets envelopes allocation', icon: PieChart },
+  { route: '/app/budgets', label: 'Budgets', hint: 'Set spending limits and manage subscriptions.', keywords: 'monthly categories recurring', icon: PieChart },
+  { route: '/app/investments', label: 'Investments', hint: 'Track holdings, record trades and set price alerts.', keywords: 'wealth stocks equity ETF mutual funds SIP dividends XIRR portfolio buy sell', icon: Briefcase },
+  { route: '/app/goals', label: 'Savings goals', hint: 'Set a target and compare ways to reach it.', keywords: 'scenario simulator', icon: Target },
+  { route: '/app/planner', label: 'Calendar', hint: 'Check due dates and see your projected balance.', keywords: 'planner forecast cash flow rent bills EMI SIP', icon: CalendarDays },
+  { route: '/app/reports', label: 'Reports', hint: 'Review spending trends and balance history.', keywords: 'analytics charts', icon: BarChart3 },
+  { route: '/app/automations', label: 'Automations', hint: 'Create rules to organize transactions automatically.', keywords: 'merchant categories', icon: Zap },
+  { route: '/app/settings', label: 'Settings', hint: 'Manage security, notifications and data exports.', keywords: 'password MFA privacy theme profile delete backup workspace', icon: Settings },
 ];
+
+
 
 function applyTxBalanceDelta(
   accounts: FinancialAccount[],
   tx: Pick<Transaction, 'accountId' | 'toAccountId' | 'amount' | 'type'>,
   direction: 1 | -1
 ): FinancialAccount[] {
-  const delta = tx.amount * direction;
+  const delta = roundMoney(tx.amount * direction);
+  const now = Date.now();
+
   return accounts.map((acc) => {
+    const isLiability = acc.type === 'credit_card' || acc.type === 'loan';
     if (tx.type === 'income' && acc.id === tx.accountId) {
-      const next =
-        acc.type === 'credit_card' || acc.type === 'loan'
-          ? Math.max(0, acc.balance - delta)
-          : Math.max(0, acc.balance + delta);
-      return { ...acc, balance: Number(next.toFixed(2)), updatedAt: Date.now() };
+      const next = isLiability ? subMoney(acc.balance, delta) : addMoney(acc.balance, delta);
+      return {
+        ...acc,
+        balance: Math.max(0, next),
+        version: (acc.version ?? 1) + 1,
+        updatedAt: now,
+      };
     }
     if (tx.type === 'expense' && acc.id === tx.accountId) {
-      const next =
-        acc.type === 'credit_card' || acc.type === 'loan'
-          ? Math.max(0, acc.balance + delta)
-          : Math.max(0, acc.balance - delta);
-      return { ...acc, balance: Number(next.toFixed(2)), updatedAt: Date.now() };
+      const next = isLiability ? addMoney(acc.balance, delta) : subMoney(acc.balance, delta);
+      return {
+        ...acc,
+        balance: Math.max(0, next),
+        version: (acc.version ?? 1) + 1,
+        updatedAt: now,
+      };
     }
     if (tx.type === 'transfer') {
       if (acc.id === tx.accountId) {
-        const next =
-          acc.type === 'credit_card' || acc.type === 'loan'
-            ? Math.max(0, acc.balance + delta)
-            : Math.max(0, acc.balance - delta);
-        return { ...acc, balance: Number(next.toFixed(2)), updatedAt: Date.now() };
+        const next = isLiability ? addMoney(acc.balance, delta) : subMoney(acc.balance, delta);
+        return {
+          ...acc,
+          balance: Math.max(0, next),
+          version: (acc.version ?? 1) + 1,
+          updatedAt: now,
+        };
       }
       if (tx.toAccountId && acc.id === tx.toAccountId) {
-        const next =
-          acc.type === 'credit_card' || acc.type === 'loan'
-            ? Math.max(0, acc.balance - delta)
-            : Math.max(0, acc.balance + delta);
-        return { ...acc, balance: Number(next.toFixed(2)), updatedAt: Date.now() };
+        const next = isLiability ? subMoney(acc.balance, delta) : addMoney(acc.balance, delta);
+        return {
+          ...acc,
+          balance: Math.max(0, next),
+          version: (acc.version ?? 1) + 1,
+          updatedAt: now,
+        };
       }
     }
     return acc;
@@ -148,23 +215,34 @@ function applyTxBalanceDelta(
 }
 
 export const App: React.FC = () => {
+  const { route, navigate } = useAppRouter();
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [state, setState] = useState<PersistedLedgerState | null>(null);
-  const [stateOwnerUserId, setStateOwnerUserId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [stateOwnerKey, setStateOwnerKey] = useState<string | null>(null);
   const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
   const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLElement>(null);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 920px)').matches);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [publicTheme, setPublicTheme] = useState<'light' | 'dark'>('light');
 
-  // Modals
+  // Modals & Overlays
+  const [cmdkOpen, setCmdkOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<FinancialAccount | null>(null);
+  const [reconcileAccount, setReconcileAccount] = useState<FinancialAccount | null>(null);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [automationRules, setAutomationRules] = useState<AutomationRule[]>([]);
+  const executedRuleKeysRef = useRef<Set<string>>(new Set());
   const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [docModalOpen, setDocModalOpen] = useState(false);
   const [sipModalOpen, setSipModalOpen] = useState(false);
   const [corpActionModalOpen, setCorpActionModalOpen] = useState(false);
   const [tradeModalState, setTradeModalState] = useState<{
@@ -187,45 +265,122 @@ export const App: React.FC = () => {
 
   const hydrateForSession = useCallback(async (activeSession: AuthSession) => {
     setState(null);
-    setStateOwnerUserId(null);
+    setStateOwnerKey(null);
     setSession(activeSession);
-    const loaded = await loadPersistedState(activeSession.userId);
-    setStateOwnerUserId(activeSession.userId);
-    setState(loaded);
+    const ownerKey = `${activeSession.accountMode}:${activeSession.userId}`;
+    try {
+      const loaded = await loadPersistedState(
+        activeSession.userId,
+        activeSession.accountMode
+      );
+      setStateOwnerKey(ownerKey);
+      setState(loaded);
+      if (!loaded.profile?.onboardingCompleted) {
+        setOnboardingOpen(true);
+      }
 
-    const initialQuotes: Record<string, StockQuote> = {};
-    const syms = new Set([...loaded.holdings.map((h) => h.symbol), ...loaded.watchlist]);
-    syms.forEach((sym) => {
-      const holding = loaded.holdings.find((h) => h.symbol === sym);
-      initialQuotes[sym] = buildUnavailableQuote(sym, undefined, holding?.name);
-    });
-    setQuotes(initialQuotes);
+      const initialQuotes: Record<string, StockQuote> = {};
+      const syms = new Set([...loaded.holdings.map((h) => h.symbol), ...loaded.watchlist]);
+      syms.forEach((sym) => {
+        const holding = loaded.holdings.find((h) => h.symbol === sym);
+        initialQuotes[sym] = buildUnavailableQuote(
+          sym,
+          undefined,
+          holding?.name,
+          loaded.settings.marketProvider === 'auto' ? 'server-proxy' : loaded.settings.marketProvider
+        );
+      });
+      setQuotes(initialQuotes);
+    } catch (err) {
+      captureAppError('hydrateForSession', err);
+    }
   }, []);
 
   useEffect(() => {
-    restoreSession().then((active) => {
-      void hydrateForSession(active);
-    });
+    void restoreSession()
+      .then((restored) => {
+        if (restored) {
+          return hydrateForSession(restored);
+        }
+        return undefined;
+      })
+      .finally(() => {
+        setSessionChecked(true);
+      });
   }, [hydrateForSession]);
 
+  // Redirect unauthenticated visits on /app/* to /login after session check
   useEffect(() => {
-    if (!state || !session || stateOwnerUserId !== session.userId) return;
-    void savePersistedState(session.userId, state);
+    if (!sessionChecked) return;
+    if (!session && route.startsWith('/app')) {
+      navigate('/login');
+    } else if (session && route === '/login') {
+      navigate('/app/overview');
+    }
+  }, [sessionChecked, session, route, navigate]);
+
+  // Save state & apply theme
+  useEffect(() => {
+    if (!state || !session) {
+      document.documentElement.setAttribute('data-theme', publicTheme);
+      return;
+    }
+    const ownerKey = `${session.accountMode}:${session.userId}`;
+    if (stateOwnerKey !== ownerKey) return;
+
+    void savePersistedState(session.userId, session.accountMode, state).catch((err) =>
+      captureAppError('savePersistedState', err)
+    );
+
     document.documentElement.setAttribute('data-theme', state.settings.theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute(
         'content',
-        state.settings.theme === 'dark' ? '#0f0f10' : '#f5f5f7'
+        state.settings.theme === 'dark' ? '#0d0e11' : '#f6f7f9'
       );
     }
-  }, [state, session, stateOwnerUserId]);
+  }, [state, session, stateOwnerKey, publicTheme]);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 8);
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    const media = window.matchMedia('(max-width: 920px)');
+    const resize = () => {
+      setCompact(media.matches);
+      setMobileNavOpen(false);
+    };
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const trigger = menuTrigger.current;
+    drawer.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => {
+      window.removeEventListener('keydown', close);
+      trigger?.focus();
+    };
+  }, [mobileNavOpen]);
+
+  // Global Cmd+K / Ctrl+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (session && route.startsWith('/app')) {
+          e.preventDefault();
+          if (document.querySelector('.overlay-scrim.open') && !cmdkOpen) return;
+          setMobileNavOpen(false);
+          setCmdkOpen((o) => !o);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [session, route, cmdkOpen]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -242,7 +397,7 @@ export const App: React.FC = () => {
   quotesRef.current = quotes;
 
   const refreshAllQuotes = useCallback(async () => {
-    if (!state) return;
+    if (!state || !session) return;
     setIsRefreshingQuotes(true);
     const symbols = Array.from(
       new Set([
@@ -259,7 +414,7 @@ export const App: React.FC = () => {
           const s = state.sips.find((item) => item.symbol === sym);
           return fetchQuote(sym, {
             provider: state.settings.marketProvider,
-            alphaVantageKey: state.settings.alphaVantageKey,
+            accountMode: session.accountMode,
             schemeCode: h?.schemeCode ?? s?.schemeCode,
             previousQuote: quotesRef.current[sym],
           });
@@ -277,7 +432,7 @@ export const App: React.FC = () => {
         currentMonthKey,
         state.notifications,
         state.settings.billReminderDays,
-        state.settings.notificationsEnabled
+        state.notificationPrefs
       );
 
       const { triggeredAlerts, newNotifications: marketNotifs } = evaluatePriceAlerts(
@@ -285,7 +440,7 @@ export const App: React.FC = () => {
         nextQuotes,
         state.settings.volatilityAlertPct,
         state.notifications,
-        state.settings.notificationsEnabled
+        state.notificationPrefs
       );
 
       if (billNotifs.length > 0 || marketNotifs.length > 0 || triggeredAlerts.length > 0) {
@@ -297,20 +452,23 @@ export const App: React.FC = () => {
             priceAlerts: prev.priceAlerts.map((a) =>
               triggeredAlerts.includes(a.id) ? { ...a, lastTriggeredAt: now } : a
             ),
-            notifications: [...marketNotifs, ...billNotifs, ...prev.notifications].slice(0, 40),
+            notifications: [...marketNotifs, ...billNotifs, ...prev.notifications].slice(0, 60),
           };
         });
       }
+    } catch (err) {
+      captureAppError('refreshAllQuotes', err);
     } finally {
       setIsRefreshingQuotes(false);
     }
-  }, [state, currentMonthKey]);
+  }, [state, session, currentMonthKey]);
 
-  const syncedKeyRef = useRef<string>('');
+  const syncedOwnerRef = useRef<string>('');
   useEffect(() => {
     if (!state || !session) return;
-    if (syncedKeyRef.current !== session.userId) {
-      syncedKeyRef.current = session.userId;
+    const key = `${session.accountMode}:${session.userId}`;
+    if (syncedOwnerRef.current !== key) {
+      syncedOwnerRef.current = key;
       void refreshAllQuotes();
     }
     if (state.settings.tickIntervalSec === 0) return;
@@ -319,10 +477,9 @@ export const App: React.FC = () => {
     }, state.settings.tickIntervalSec * 1000);
     return () => window.clearInterval(id);
   }, [
-    session?.userId,
+    session,
     state?.settings.tickIntervalSec,
     state?.settings.marketProvider,
-    state?.settings.accountMode,
     refreshAllQuotes,
   ]);
 
@@ -330,7 +487,7 @@ export const App: React.FC = () => {
     if (!state || !session) return;
     setIsSyncing(true);
     try {
-      const res = await flushOfflineSyncQueue(session.userId, state);
+      const res = await flushOfflineSyncQueue(session.userId, session.accountMode, state);
       setState((prev) =>
         prev
           ? {
@@ -340,6 +497,8 @@ export const App: React.FC = () => {
             }
           : prev
       );
+    } catch (err) {
+      captureAppError('handleFlushSync', err);
     } finally {
       setIsSyncing(false);
     }
@@ -366,7 +525,23 @@ export const App: React.FC = () => {
     [state?.accounts]
   );
 
-  if (!state || !session) {
+  const handleAuthenticated = (nextSession: AuthSession) => {
+    void hydrateForSession(nextSession).then(() => {
+      navigate('/app/overview');
+    });
+  };
+
+  const handleSignOut = async () => {
+    await signOutAll();
+    setSession(null);
+    setState(null);
+    setStateOwnerKey(null);
+    syncedOwnerRef.current = '';
+    navigate('/');
+  };
+
+  // Public / Unauthenticated routes rendered outside app shell
+  if (!sessionChecked) {
     return (
       <div
         style={{
@@ -377,44 +552,146 @@ export const App: React.FC = () => {
           fontSize: 14,
         }}
       >
-        Loading Meridian workspace…
+        Initializing Meridian…
       </div>
     );
   }
 
-  const unreadCount = state.notifications.filter((n) => !n.read).length;
+  if (route === '/') {
+    return (
+      <MarketingView
+        session={session}
+        theme={state?.settings.theme ?? publicTheme}
+        onToggleTheme={() => {
+          if (state) {
+            setState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      theme: prev.settings.theme === 'light' ? 'dark' : 'light',
+                    },
+                  }
+                : prev
+            );
+          } else {
+            setPublicTheme((t) => (t === 'light' ? 'dark' : 'light'));
+          }
+        }}
+        onNavigate={navigate}
+      />
+    );
+  }
 
-  // ── Mutation Handlers ──
-  const handleSaveTransaction = (txInput: Omit<Transaction, 'id'>, existingId?: string) => {
+  if (route === '/privacy' || route === '/terms') {
+    return (
+      <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-2)' }}>Loading…</div>}>
+        <LegalView
+          doc={route === '/privacy' ? 'privacy' : 'terms'}
+          onNavigate={navigate}
+        />
+      </Suspense>
+    );
+  }
+
+  if (route === '/admin') {
+    return (
+      <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-2)' }}>Loading…</div>}>
+        <AdminView session={session} onNavigate={navigate} />
+      </Suspense>
+    );
+  }
+
+  if (route === '/login' || route === '/reset-password' || !session) {
+    return (
+      <AuthScreen
+        mode={route === '/reset-password' ? 'reset-password' : 'login'}
+        onNavigate={navigate}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  if (!state) {
+    return (
+      <div
+        style={{
+          minHeight: '100dvh',
+          display: 'grid',
+          placeItems: 'center',
+          color: 'var(--text-2)',
+          fontSize: 14,
+        }}
+      >
+        Loading isolated financial workspace…
+      </div>
+    );
+  }
+
+  // ── Ledger Mutation Handlers ──
+  const handleSaveTransaction = (
+    txInput: Omit<Transaction, 'id' | 'version' | 'updatedAt'>,
+    existingId?: string
+  ) => {
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       let nextAccounts = [...prev.accounts];
+      let nextBuckets = [...(prev.virtualBuckets ?? [])];
       let nextTransactions: Transaction[];
-      let txId = existingId ?? `tx-${Date.now()}`;
+      const txId = existingId ?? `tx-${now}`;
+      let nextVersion = 1;
+      let savedTx: Transaction;
 
       if (existingId) {
         const old = prev.transactions.find((t) => t.id === existingId);
         if (old) {
           nextAccounts = applyTxBalanceDelta(nextAccounts, old, -1);
+          nextBuckets = applyTransactionToBuckets(nextBuckets, old, -1);
+          nextVersion = (old.version ?? 1) + 1;
         }
+        savedTx = { ...txInput, id: existingId, version: nextVersion, updatedAt: now };
         nextTransactions = prev.transactions.map((t) =>
-          t.id === existingId ? { ...txInput, id: existingId } : t
+          t.id === existingId ? savedTx : t
         );
       } else {
-        const created: Transaction = { ...txInput, id: txId };
-        nextTransactions = [created, ...prev.transactions];
+        savedTx = {
+          ...txInput,
+          id: txId,
+          version: 1,
+          updatedAt: now,
+          idempotencyKey: txInput.idempotencyKey ?? `tx-${crypto.randomUUID()}`,
+        };
+        const autoRes = evaluateAutomationRules(
+          savedTx,
+          automationRules,
+          executedRuleKeysRef.current,
+          savedTx.type === 'income' ? 'income_received' : 'expense_recorded'
+        );
+        savedTx = autoRes.updatedTransaction;
+        nextTransactions = [savedTx, ...prev.transactions];
       }
 
       nextAccounts = applyTxBalanceDelta(nextAccounts, txInput, 1);
+      nextBuckets = applyTransactionToBuckets(nextBuckets, savedTx, 1);
       const summary = computeAccountBalances(nextAccounts);
 
-      return {
+      const nextState: PersistedLedgerState = {
         ...prev,
         accounts: nextAccounts,
+        virtualBuckets: nextBuckets,
         transactions: nextTransactions,
-        syncQueue: enqueueSync(prev.syncQueue, 'transaction', txId),
+        syncQueue: enqueueSync(
+          prev.syncQueue,
+          'transaction',
+          txId,
+          'upsert',
+          nextVersion
+        ),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
+      return existingId ? nextState : recordUnallocatedIncome(nextState, savedTx);
     });
   };
 
@@ -425,12 +702,20 @@ export const App: React.FC = () => {
     setState((prev) => {
       if (!prev) return prev;
       const nextAccounts = applyTxBalanceDelta(prev.accounts, target, -1);
+      const nextBuckets = applyTransactionToBuckets(prev.virtualBuckets ?? [], target, -1);
       const summary = computeAccountBalances(nextAccounts);
       return {
         ...prev,
         accounts: nextAccounts,
+        virtualBuckets: nextBuckets,
         transactions: prev.transactions.filter((t) => t.id !== id),
-        syncQueue: enqueueSync(prev.syncQueue, 'transaction', id, 'delete'),
+        syncQueue: enqueueSync(
+          prev.syncQueue,
+          'transaction',
+          id,
+          'delete',
+          (target.version ?? 1) + 1
+        ),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
     });
@@ -452,7 +737,13 @@ export const App: React.FC = () => {
         ...prev,
         accounts: nextAccounts,
         transactions: [restored, ...prev.transactions],
-        syncQueue: enqueueSync(prev.syncQueue, 'transaction', restored.id),
+        syncQueue: enqueueSync(
+          prev.syncQueue,
+          'transaction',
+          restored.id,
+          'upsert',
+          restored.version ?? 1
+        ),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
     });
@@ -464,19 +755,23 @@ export const App: React.FC = () => {
 
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       let nextAccounts = [...prev.accounts];
       const importedTxs: Transaction[] = rows.map((r, i) => {
         const tx: Transaction = {
-          id: `tx-csv-${Date.now()}-${i}`,
+          id: `tx-csv-${now}-${i}`,
           title: r.title,
-          amount: r.amount,
+          amount: roundMoney(r.amount),
           type: r.type,
           category: r.category,
           date: r.date,
           accountId: acc.id,
           account: `${acc.name} •${acc.mask}`,
           externalHash: r.externalHash,
+          idempotencyKey: `csv-${r.externalHash ?? now}-${i}`,
           notes: 'Imported via CSV statement',
+          version: 1,
+          updatedAt: now,
         };
         nextAccounts = applyTxBalanceDelta(nextAccounts, tx, 1);
         return tx;
@@ -487,30 +782,135 @@ export const App: React.FC = () => {
         ...prev,
         accounts: nextAccounts,
         transactions: [...importedTxs, ...prev.transactions],
-        syncQueue: enqueueSync(prev.syncQueue, 'transaction', importedTxs[0].id),
+        syncQueue: enqueueSync(prev.syncQueue, 'transaction', importedTxs[0].id, 'upsert', 1),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
     });
   };
 
   const handleSaveAccount = (
-    accInput: Omit<FinancialAccount, 'id' | 'updatedAt'>,
+    accInput: Omit<FinancialAccount, 'id' | 'updatedAt' | 'version' | 'openingBalance'>,
     existingId?: string
   ) => {
     setState((prev) => {
       if (!prev) return prev;
       const now = Date.now();
       const id = existingId ?? `acc-${now}`;
+      let nextVersion = 1;
       const nextAccounts = existingId
-        ? prev.accounts.map((a) =>
-            a.id === existingId ? { ...accInput, id, updatedAt: now } : a
-          )
-        : [...prev.accounts, { ...accInput, id, updatedAt: now }];
+        ? prev.accounts.map((a) => {
+            if (a.id !== existingId) return a;
+            nextVersion = (a.version ?? 1) + 1;
+            return {
+              ...accInput,
+              id,
+              openingBalance: a.openingBalance,
+              lastReconciledAt: a.lastReconciledAt,
+              lastReconciledBalance: a.lastReconciledBalance,
+              version: nextVersion,
+              updatedAt: now,
+            };
+          })
+        : [
+            ...prev.accounts,
+            {
+              ...accInput,
+              id,
+              openingBalance: roundMoney(accInput.balance),
+              version: 1,
+              updatedAt: now,
+            },
+          ];
       const summary = computeAccountBalances(nextAccounts);
       return {
         ...prev,
         accounts: nextAccounts,
-        syncQueue: enqueueSync(prev.syncQueue, 'account', id),
+        syncQueue: enqueueSync(
+          prev.syncQueue,
+          'account',
+          id,
+          'upsert',
+          nextVersion
+        ),
+        settings: { ...prev.settings, cashBalance: summary.liquidCash },
+      };
+    });
+  };
+
+  const handleReconcileAccount = (
+    accountId: string,
+    statementBalanceINR: number,
+    discrepancyINR: number,
+    createAdjustment: boolean
+  ) => {
+    setState((prev) => {
+      if (!prev) return prev;
+      const acc = prev.accounts.find((a) => a.id === accountId);
+      if (!acc) return prev;
+      const now = Date.now();
+      let nextAccounts = [...prev.accounts];
+      const nextTransactions = [...prev.transactions];
+      let adjustmentTxId: string | undefined;
+
+      if (createAdjustment && Math.abs(discrepancyINR) >= 0.01) {
+        const isIncrease = discrepancyINR > 0;
+        const txType =
+          acc.type === 'credit_card' || acc.type === 'loan'
+            ? isIncrease
+              ? 'expense'
+              : 'income'
+            : isIncrease
+            ? 'income'
+            : 'expense';
+
+        adjustmentTxId = `tx-rec-${now}`;
+        const adjTx: Transaction = {
+          id: adjustmentTxId,
+          title: `Reconciliation adjustment — ${acc.name}`,
+          amount: Math.abs(roundMoney(discrepancyINR)),
+          type: txType,
+          category: 'Other',
+          date: new Date().toISOString().slice(0, 10),
+          accountId: acc.id,
+          account: `${acc.name} •${acc.mask}`,
+          notes: 'Statement balance reconciliation entry',
+          idempotencyKey: `rec-${accountId}-${now}`,
+          version: 1,
+          updatedAt: now,
+        };
+        nextTransactions.unshift(adjTx);
+      }
+
+      nextAccounts = nextAccounts.map((a) =>
+        a.id === accountId
+          ? {
+              ...a,
+              balance: roundMoney(statementBalanceINR),
+              lastReconciledAt: now,
+              lastReconciledBalance: roundMoney(statementBalanceINR),
+              version: (a.version ?? 1) + 1,
+              updatedAt: now,
+            }
+          : a
+      );
+
+      const recRecord: ReconciliationRecord = {
+        id: `rec-${now}`,
+        accountId,
+        computedBalance: acc.balance,
+        statementBalance: roundMoney(statementBalanceINR),
+        discrepancy: roundMoney(discrepancyINR),
+        adjustmentTxId,
+        reconciledAt: now,
+      };
+
+      const summary = computeAccountBalances(nextAccounts);
+      return {
+        ...prev,
+        accounts: nextAccounts,
+        transactions: nextTransactions,
+        reconciliations: [recRecord, ...prev.reconciliations],
+        syncQueue: enqueueSync(prev.syncQueue, 'account', accountId, 'upsert'),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
     });
@@ -531,6 +931,7 @@ export const App: React.FC = () => {
   const handleContributeGoal = (goal: FinancialGoal, amountINR: number) => {
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       const sourceAcc =
         prev.accounts.find((a) => a.id === goal.linkedAccountId) ??
         prev.accounts.find((a) => a.type === 'savings' || a.type === 'checking') ??
@@ -541,15 +942,18 @@ export const App: React.FC = () => {
 
       if (sourceAcc) {
         const tx: Transaction = {
-          id: `tx-goal-${Date.now()}`,
+          id: `tx-goal-${now}`,
           title: `Goal contribution — ${goal.title}`,
-          amount: amountINR,
+          amount: roundMoney(amountINR),
           type: 'expense',
           category: 'Goals',
           date: new Date().toISOString().slice(0, 10),
           accountId: sourceAcc.id,
           account: `${sourceAcc.name} •${sourceAcc.mask}`,
           goalId: goal.id,
+          idempotencyKey: `goal-${goal.id}-${now}`,
+          version: 1,
+          updatedAt: now,
         };
         nextAccounts = applyTxBalanceDelta(prev.accounts, tx, 1);
         nextTransactions.unshift(tx);
@@ -561,9 +965,7 @@ export const App: React.FC = () => {
         accounts: nextAccounts,
         transactions: nextTransactions,
         goals: prev.goals.map((g) =>
-          g.id === goal.id
-            ? { ...g, currentAmount: Number((g.currentAmount + amountINR).toFixed(2)) }
-            : g
+          g.id === goal.id ? { ...g, currentAmount: addMoney(g.currentAmount, amountINR) } : g
         ),
         syncQueue: enqueueSync(prev.syncQueue, 'goal', goal.id),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
@@ -574,16 +976,17 @@ export const App: React.FC = () => {
   const handlePayLiability = (liabilityAcc: FinancialAccount, amountINR: number) => {
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       const bankAcc =
         prev.accounts.find((a) => a.type === 'savings' || a.type === 'checking') ??
         prev.accounts[0];
       if (!bankAcc || bankAcc.id === liabilityAcc.id) return prev;
 
-      const payAmt = Math.min(amountINR, liabilityAcc.balance);
+      const payAmt = roundMoney(Math.min(amountINR, liabilityAcc.balance));
       if (payAmt <= 0) return prev;
 
       const tx: Transaction = {
-        id: `tx-liab-${Date.now()}`,
+        id: `tx-liab-${now}`,
         title: `${liabilityAcc.type === 'loan' ? 'EMI Payment' : 'Card Repayment'} — ${liabilityAcc.name}`,
         amount: payAmt,
         type: 'transfer',
@@ -592,6 +995,9 @@ export const App: React.FC = () => {
         accountId: bankAcc.id,
         toAccountId: liabilityAcc.id,
         account: `${bankAcc.name} •${bankAcc.mask}`,
+        idempotencyKey: `liab-${liabilityAcc.id}-${now}`,
+        version: 1,
+        updatedAt: now,
       };
 
       const nextAccounts = applyTxBalanceDelta(prev.accounts, tx, 1).map((a) =>
@@ -600,7 +1006,6 @@ export const App: React.FC = () => {
           : a
       );
 
-      // Mark matching credit card bill paid for this month so Safe-to-Spend does not double-count
       const nextBills =
         liabilityAcc.type === 'credit_card'
           ? prev.bills.map((b) =>
@@ -638,12 +1043,17 @@ export const App: React.FC = () => {
     side: 'buy' | 'sell';
     shares: number;
     priceINR: number;
+    fee?: number;
     notes?: string;
   }) => {
-    const tradeTotal = trade.shares * trade.priceINR;
+    const grossTotal = computeTradeValue(trade.shares, trade.priceINR);
+    const fee = roundMoney(trade.fee ?? 0);
+    const netSettlement =
+      trade.side === 'buy' ? addMoney(grossTotal, fee) : Math.max(0, subMoney(grossTotal, fee));
 
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       const existing = prev.holdings.find((h) => h.symbol === trade.symbol);
       let nextHoldings = [...prev.holdings];
 
@@ -651,7 +1061,7 @@ export const App: React.FC = () => {
         if (existing) {
           const totalShares = existing.shares + trade.shares;
           const weightedAvg =
-            (existing.shares * existing.avgCost + tradeTotal) / totalShares;
+            (existing.shares * existing.avgCost + netSettlement) / totalShares;
           nextHoldings = nextHoldings.map((h) =>
             h.symbol === trade.symbol
               ? {
@@ -663,7 +1073,7 @@ export const App: React.FC = () => {
           );
         } else {
           nextHoldings.push({
-            id: `h-${trade.symbol}-${Date.now()}`,
+            id: `h-${trade.symbol}-${now}`,
             accountId: trade.accountId,
             symbol: trade.symbol,
             schemeCode: trade.schemeCode,
@@ -671,7 +1081,7 @@ export const App: React.FC = () => {
             sector: trade.sector,
             assetClass: trade.assetClass,
             shares: trade.shares,
-            avgCost: trade.priceINR,
+            avgCost: Number(((grossTotal + fee) / trade.shares).toFixed(4)),
           });
         }
       } else if (existing) {
@@ -694,23 +1104,28 @@ export const App: React.FC = () => {
 
       const nextAccounts = prev.accounts.map((a) => {
         if (a.id !== targetAccId) return a;
-        const delta = trade.side === 'buy' ? -tradeTotal : tradeTotal;
+        const nextBal =
+          trade.side === 'buy'
+            ? Math.max(0, subMoney(a.balance, netSettlement))
+            : addMoney(a.balance, netSettlement);
         return {
           ...a,
-          balance: Math.max(0, Number((a.balance + delta).toFixed(2))),
-          updatedAt: Date.now(),
+          balance: nextBal,
+          version: (a.version ?? 1) + 1,
+          updatedAt: now,
         };
       });
       const summary = computeAccountBalances(nextAccounts);
 
       const newTrade = {
-        id: `tr-${Date.now()}`,
+        id: `tr-${now}`,
         accountId: targetAccId,
         symbol: trade.symbol,
         name: trade.name,
         side: trade.side,
         shares: trade.shares,
-        price: trade.priceINR,
+        price: roundMoney(trade.priceINR),
+        fee,
         date: new Date().toISOString().slice(0, 10),
         notes: trade.notes,
       };
@@ -730,7 +1145,7 @@ export const App: React.FC = () => {
       setQuotes((prev) => ({ ...prev, [trade.symbol]: nextQuote }));
       void fetchQuote(trade.symbol, {
         provider: state.settings.marketProvider,
-        alphaVantageKey: state.settings.alphaVantageKey,
+        accountMode: session.accountMode,
         schemeCode: trade.schemeCode,
         previousQuote: nextQuote,
       }).then((q) => setQuotes((prev) => ({ ...prev, [trade.symbol]: q })));
@@ -758,6 +1173,7 @@ export const App: React.FC = () => {
 
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       let nextHoldings = [...prev.holdings];
       if (existingHolding) {
         const totalUnits = existingHolding.shares + units;
@@ -770,7 +1186,7 @@ export const App: React.FC = () => {
         );
       } else {
         nextHoldings.push({
-          id: `h-${sip.symbol}-${Date.now()}`,
+          id: `h-${sip.symbol}-${now}`,
           symbol: sip.symbol,
           schemeCode: sip.schemeCode,
           name: sip.fundName,
@@ -788,7 +1204,12 @@ export const App: React.FC = () => {
 
       const nextAccounts = prev.accounts.map((a) =>
         a.id === fundingAcc?.id
-          ? { ...a, balance: Math.max(0, Number((a.balance - sip.monthlyAmount).toFixed(2))) }
+          ? {
+              ...a,
+              balance: Math.max(0, subMoney(a.balance, sip.monthlyAmount)),
+              version: (a.version ?? 1) + 1,
+              updatedAt: now,
+            }
           : a
       );
       const summary = computeAccountBalances(nextAccounts);
@@ -799,7 +1220,7 @@ export const App: React.FC = () => {
         holdings: nextHoldings,
         trades: [
           {
-            id: `tr-sip-${Date.now()}`,
+            id: `tr-sip-${now}`,
             accountId: fundingAcc?.id,
             symbol: sip.symbol,
             name: sip.fundName,
@@ -834,6 +1255,7 @@ export const App: React.FC = () => {
   const handleApplyCorporateAction = (caInput: Omit<CorporateAction, 'id'>) => {
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       const target = prev.holdings.find((h) => h.symbol === caInput.symbol);
       if (!target) return prev;
 
@@ -865,13 +1287,13 @@ export const App: React.FC = () => {
             : h
         );
       } else if (caInput.actionType === 'dividend' && caInput.cashPerShare > 0) {
-        const totalDividend = Number((target.shares * caInput.cashPerShare).toFixed(2));
+        const totalDividend = roundMoney(target.shares * caInput.cashPerShare);
         const bankAcc =
           prev.accounts.find((a) => a.type === 'savings' || a.type === 'brokerage') ??
           prev.accounts[0];
         if (bankAcc) {
           const tx: Transaction = {
-            id: `tx-div-${Date.now()}`,
+            id: `tx-div-${now}`,
             title: `Dividend — ${target.symbol} (₹${caInput.cashPerShare}/sh)`,
             amount: totalDividend,
             type: 'income',
@@ -880,12 +1302,15 @@ export const App: React.FC = () => {
             accountId: bankAcc.id,
             account: `${bankAcc.name} •${bankAcc.mask}`,
             notes: caInput.notes,
+            idempotencyKey: `div-${target.symbol}-${caInput.date}-${now}`,
+            version: 1,
+            updatedAt: now,
           };
           nextAccounts = applyTxBalanceDelta(nextAccounts, tx, 1);
           nextTransactions.unshift(tx);
         }
         nextTrades.unshift({
-          id: `tr-div-${Date.now()}`,
+          id: `tr-div-${now}`,
           symbol: target.symbol,
           name: target.name,
           side: 'dividend',
@@ -896,7 +1321,7 @@ export const App: React.FC = () => {
         });
       }
 
-      const caId = `ca-${Date.now()}`;
+      const caId = `ca-${now}`;
       const summary = computeAccountBalances(nextAccounts);
       return {
         ...prev,
@@ -917,7 +1342,7 @@ export const App: React.FC = () => {
         ? {
             ...prev,
             budgets: prev.budgets.map((b) =>
-              b.id === budgetId ? { ...b, monthlyLimit: newLimitINR } : b
+              b.id === budgetId ? { ...b, monthlyLimit: roundMoney(newLimitINR) } : b
             ),
             syncQueue: enqueueSync(prev.syncQueue, 'budget', budgetId),
           }
@@ -926,12 +1351,10 @@ export const App: React.FC = () => {
   };
 
   const handleAddBudgetCategory = (name: string, limitINR: number) => {
-    const palette = ['#0071e3', '#16a34a', '#d97706', '#5e5ce6', '#0284c7'];
+    const palette = ['#0f52ba', '#15803d', '#b45309', '#5e5ce6', '#0284c7'];
     setState((prev) => {
       if (!prev) return prev;
-      if (prev.budgets.some((b) => b.name.toLowerCase() === name.toLowerCase())) {
-        return prev;
-      }
+      if (prev.budgets.some((b) => b.name.toLowerCase() === name.toLowerCase())) return prev;
       const id = `b-${Date.now()}`;
       return {
         ...prev,
@@ -940,13 +1363,80 @@ export const App: React.FC = () => {
           {
             id,
             name,
-            monthlyLimit: limitINR,
+            monthlyLimit: roundMoney(limitINR),
             accentHex: palette[prev.budgets.length % palette.length],
           },
         ],
         syncQueue: enqueueSync(prev.syncQueue, 'budget', id),
       };
     });
+  };
+
+  const handleAddSubscription = (subInput: Omit<SubscriptionItem, 'id'>) => {
+    setState((prev) => {
+      if (!prev) return prev;
+      const id = `sub-${Date.now()}`;
+      return {
+        ...prev,
+        subscriptions: [{ ...subInput, id }, ...prev.subscriptions],
+        syncQueue: enqueueSync(prev.syncQueue, 'subscription', id),
+      };
+    });
+  };
+
+  const handleToggleSubscriptionStatus = (subId: string) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            subscriptions: prev.subscriptions.map((s) =>
+              s.id === subId
+                ? {
+                    ...s,
+                    status: s.status === 'active' ? 'paused' : 'active',
+                  }
+                : s
+            ),
+            syncQueue: enqueueSync(prev.syncQueue, 'subscription', subId, 'upsert'),
+          }
+        : prev
+    );
+  };
+
+  const handleDeleteSubscription = (subId: string) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            subscriptions: prev.subscriptions.filter((s) => s.id !== subId),
+            syncQueue: enqueueSync(prev.syncQueue, 'subscription', subId, 'delete'),
+          }
+        : prev
+    );
+  };
+
+  const handleAddDocument = (docInput: Omit<FinancialDocument, 'id' | 'createdAt'>) => {
+    setState((prev) => {
+      if (!prev) return prev;
+      const id = `doc-${Date.now()}`;
+      return {
+        ...prev,
+        documents: [{ ...docInput, id, createdAt: Date.now() }, ...prev.documents],
+        syncQueue: enqueueSync(prev.syncQueue, 'document', id),
+      };
+    });
+  };
+
+  const handleDeleteDocument = (docId: string) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            documents: prev.documents.filter((d) => d.id !== docId),
+            syncQueue: enqueueSync(prev.syncQueue, 'document', docId, 'delete'),
+          }
+        : prev
+    );
   };
 
   const handleAddBill = (billInput: Omit<RecurringBill, 'id'>) => {
@@ -965,14 +1455,15 @@ export const App: React.FC = () => {
     const todayISO = new Date().toISOString().slice(0, 10);
     setState((prev) => {
       if (!prev) return prev;
+      const now = Date.now();
       const acc =
         prev.accounts.find((a) => a.id === bill.accountId) ??
         prev.accounts.find((a) => a.type === 'savings' || a.type === 'checking') ??
         prev.accounts[0];
       const expenseTx: Transaction = {
-        id: `tx-bill-${Date.now()}`,
+        id: `tx-bill-${now}`,
         title: bill.title,
-        amount: bill.amount,
+        amount: roundMoney(bill.amount),
         type: 'expense',
         category: bill.category,
         date: todayISO,
@@ -980,6 +1471,9 @@ export const App: React.FC = () => {
         account: acc ? `${acc.name} •${acc.mask}` : 'Primary Account',
         notes: 'Paid recurring bill',
         billId: bill.id,
+        idempotencyKey: `bill-${bill.id}-${currentMonthKey}`,
+        version: 1,
+        updatedAt: now,
       };
       const nextAccounts = applyTxBalanceDelta(prev.accounts, expenseTx, 1);
       const summary = computeAccountBalances(nextAccounts);
@@ -1020,7 +1514,7 @@ export const App: React.FC = () => {
       setQuotes((prev) => ({ ...prev, [upper]: placeholder }));
       void fetchQuote(upper, {
         provider: state.settings.marketProvider,
-        alphaVantageKey: state.settings.alphaVantageKey,
+        accountMode: session.accountMode,
         previousQuote: placeholder,
       }).then((q) => setQuotes((prev) => ({ ...prev, [upper]: q })));
     }
@@ -1066,30 +1560,57 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
-    setState((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        syncQueue: enqueueSync(prev.syncQueue, 'profile', session.userId),
-        settings: { ...prev.settings, ...patch },
-      };
-    });
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            syncQueue: enqueueSync(prev.syncQueue, 'profile', session.userId),
+            settings: { ...prev.settings, ...patch },
+          }
+        : prev
+    );
+  };
+
+  const handleUpdateNotificationPrefs = (patch: Partial<NotificationPreferences>) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            notificationPrefs: { ...prev.notificationPrefs, ...patch },
+            syncQueue: enqueueSync(prev.syncQueue, 'profile', session.userId),
+          }
+        : prev
+    );
+  };
+
+  const handleUpdateWidgets = (nextWidgets: DashboardWidgetConfig[]) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: { ...prev.settings, dashboardWidgets: nextWidgets },
+          }
+        : prev
+    );
   };
 
   const handleSendTestNotification = () => {
     const title = 'Meridian price & bill alerts active';
-    const body = 'You will receive alerts for upcoming bills and stock moves.';
-    fireBrowserNotification(title, body);
-    const notif: AppNotification = {
+    const body = 'Reminders and threshold notifications are active for your workspace.';
+    const pushed = state.notificationPrefs.browserPushEnabled
+      ? fireBrowserNotification(title, body)
+      : false;
+    const notif: NotificationDeliveryRecord = {
       id: `notif-test-${Date.now()}`,
+      channel: pushed ? 'web_push' : 'in_app',
       title,
       body,
       kind: 'system',
-      createdAt: Date.now(),
+      deliveredAt: Date.now(),
       read: false,
     };
     setState((prev) =>
-      prev ? { ...prev, notifications: [notif, ...prev.notifications].slice(0, 40) } : prev
+      prev ? { ...prev, notifications: [notif, ...prev.notifications].slice(0, 60) } : prev
     );
   };
 
@@ -1104,61 +1625,111 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleResetAccount = () => {
-    void resetPersistedState(session.userId).then((fresh) => {
+  const handleResetWorkspace = () => {
+    void resetPersistedState(session.userId, session.accountMode).then((fresh) => {
       setState(fresh);
     });
   };
 
-  const pageTitles: Record<NavTab, string> = {
-    overview: 'Overview',
-    transactions: 'Ledger & Budgets',
-    planning: 'Accounts, Goals & Timeline',
-    portfolio: 'Wealth & SIPs',
-    reports: 'Financial Reports',
-    settings: 'Settings & Sync',
+  const handleDeleteAccountData = () => {
+    void deleteAllUserData(session.userId, session.accountMode).then(() => handleSignOut());
   };
 
-  const mobileTabs = NAV_ITEMS.slice(0, 5); // <= 5 items per UX guidelines; Settings accessible via topbar button on mobile
+  const unreadCount = state.notifications.filter((n) => !n.read).length;
+  const currentAppRoute: AppRoute = route === '/app/calendar' ? '/app/planner' : route.startsWith('/app') ? route : '/app/overview';
+  const page = APP_NAV_ITEMS.find(item => item.route === currentAppRoute) ?? APP_NAV_ITEMS[0];
+  const collapsed = !compact && state.settings.sidebarCollapsed;
 
   return (
     <div className="app-shell">
-      {/* Desktop Sidebar */}
-      <aside className="sidebar" aria-label="Primary navigation">
+      {/* Collapsible Desktop Sidebar & Mobile Drawer */}
+      <a className="skip-main" href="#workspace-main">Skip to content</a>
+      {mobileNavOpen && <div className="drawer-shade" onClick={() => setMobileNavOpen(false)} />}
+      <aside
+        ref={drawer}
+        id="workspace-menu"
+        inert={compact && !mobileNavOpen}
+        className={`sidebar ${collapsed ? 'collapsed' : ''} ${
+          mobileNavOpen ? 'mobile-open' : ''
+        }`}
+        aria-label="Primary workspace navigation"
+      >
         <div className="brand-row">
-          <div className="brand-mark" aria-hidden="true">
-            <Landmark size={17} strokeWidth={1.9} />
+          <div className="brand-identity">
+            <img className="brand-mark" src="/meridian.svg" alt="" />
+            <div className="brand-copy">
+              <div className="brand-name">Meridian</div>
+              <div className="brand-sub">
+                {session.accountMode === 'demo' ? 'Demo Sandbox' : 'Verified Ledger'}
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="brand-name">Meridian</div>
-            <div className="brand-sub">Personal Finance &amp; Wealth</div>
-          </div>
+
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 28, height: 28 }}
+            onClick={() => compact ? setMobileNavOpen(false) :
+              handleUpdateSettings({ sidebarCollapsed: !state.settings.sidebarCollapsed })
+            }
+            title={compact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={compact ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {compact ? <X size={18} /> : collapsed ? (
+              <ChevronRight size={15} />
+            ) : (
+              <ChevronLeft size={15} />
+            )}
+          </button>
         </div>
 
         <div className="sidebar-section-label">Workspace</div>
+        {!collapsed && (
+          <div style={{ padding: '0 12px 8px' }}>
+            <select
+              className="select"
+              style={{ fontSize: 12.5, minHeight: 32 }}
+              value={state.activeWorkspaceId ?? 'ws-personal'}
+              aria-label="Active financial workspace"
+              onChange={(e) =>
+                setState((prev) =>
+                  prev ? { ...prev, activeWorkspaceId: e.target.value } : prev
+                )
+              }
+            >
+              <option value="ws-personal">Personal Finances</option>
+              <option value="ws-business">Business Finances</option>
+              <option value="ws-freelance">Freelance Studio</option>
+              <option value="ws-household">Household Shared</option>
+            </select>
+          </div>
+        )}
         <nav className="nav-list">
-          {NAV_ITEMS.map((item) => {
+          {APP_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
+            const active = currentAppRoute === item.route;
+            let badge: number | null = null;
+            if (item.route === '/app/transactions') badge = state.transactions.length;
+            if (item.route === '/app/accounts') badge = state.accounts.length;
+            if (item.route === '/app/investments') badge = state.holdings.length;
+            if (item.route === '/app/goals') badge = state.goals.length;
+
             return (
               <button
-                key={item.id}
+                key={item.route}
                 type="button"
                 className={`nav-item ${active ? 'active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
+                title={item.hint}
+                aria-label={item.label}
+                onClick={() => {
+                  navigate(item.route);
+                  setMobileNavOpen(false);
+                }}
                 aria-current={active ? 'page' : undefined}
               >
-                <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.id === 'transactions' && (
-                  <span className="nav-badge">{state.transactions.length}</span>
-                )}
-                {item.id === 'planning' && (
-                  <span className="nav-badge">{state.accounts.length}</span>
-                )}
-                {item.id === 'portfolio' && (
-                  <span className="nav-badge">{state.holdings.length}</span>
-                )}
+                <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+                <span className="nav-label">{item.label}</span>
+                {badge !== null && badge > 0 && <span className="nav-badge tabular">{badge}</span>}
               </button>
             );
           })}
@@ -1172,60 +1743,93 @@ export const App: React.FC = () => {
             onClick={() => setAuthModalOpen(true)}
           >
             <UserCheck size={15} aria-hidden="true" />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {session.userId === 'workspace-local' ? 'Sign in / Create account' : session.fullName}
+            <span className="sidebar-footer-text" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {session.accountMode === 'demo' ? 'Sign in (Real Auth)' : session.fullName}
             </span>
           </button>
 
           <button
             type="button"
             className="live-pill"
-            onClick={() => void handleFlushSync()}
-            title="Click to sync offline queue"
+            onClick={() => void refreshAllQuotes()}
+            title="Refresh portfolio quotes"
           >
             <span
-              className={`live-dot ${state.syncQueue.length > 0 ? 'paused' : ''}`}
+              className={`live-dot ${isRefreshingQuotes ? '' : 'paused'}`}
               aria-hidden="true"
             />
-            <span>
-              {isSyncing
-                ? 'Syncing…'
-                : state.syncQueue.length > 0
-                ? `${state.syncQueue.length} pending sync`
-                : 'Synced · Offline ready'}
+            <span className="sidebar-footer-text">
+              {session.accountMode === 'demo'
+                ? 'Sandbox quotes'
+                : isRefreshingQuotes
+                ? 'Syncing quotes…'
+                : `${state.holdings.length} positions tracked`}
             </span>
           </button>
         </div>
       </aside>
 
-      {/* Main Column */}
-      <div className="main-area">
-        <header className={`topbar ${scrolled ? 'scrolled' : ''}`}>
+      {/* Main Content Area */}
+      <div className="main-area" inert={mobileNavOpen}>
+        {session.accountMode === 'demo' && (
+          <div className="demo-banner">
+            <span>
+              <strong>Demo Sandbox active</strong> — sample INR balances &amp; sandbox market quotes are
+              isolated locally.
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ color: 'inherit', padding: '2px 8px' }}
+              onClick={() => setAuthModalOpen(true)}
+            >
+              Sign in with Supabase Auth →
+            </button>
+          </div>
+        )}
+
+        <header className="topbar">
           <div className="topbar-left">
-            <h1 className="page-title">{pageTitles[activeTab]}</h1>
+            <button
+              type="button"
+              className="icon-btn icon-btn-surface mobile-only"
+              onClick={() => setMobileNavOpen((o) => !o)}
+              ref={menuTrigger}
+              aria-expanded={mobileNavOpen}
+              aria-controls="workspace-menu"
+              aria-label="Open menu"
+            >
+              {mobileNavOpen ? <X size={17} /> : <Menu size={17} />}
+            </button>
+            <h1 className="page-title">{page.label}</h1>
+
+            <button
+              type="button"
+              className="cmdk-trigger"
+              onClick={() => setCmdkOpen(true)}
+              aria-label="Search pages, actions and records"
+            >
+              <Search size={14} aria-hidden="true" />
+              <span style={{ flex: 1, textAlign: 'left' }}>
+                Search pages, actions and records
+              </span>
+              <span className="keycap">{/Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</span>
+            </button>
           </div>
 
           <div className="topbar-actions">
             <button
               type="button"
-              className="btn btn-primary btn-sm"
-              aria-label="Add transaction"
-              onClick={() => {
-                setEditingTx(null);
-                setTxModalOpen(true);
-              }}
+              className="icon-btn icon-btn-surface"
+              onClick={() =>
+                handleUpdateSettings({ privacyMode: !state.settings.privacyMode })
+              }
+              title={state.settings.privacyMode ? 'Disable privacy mask' : 'Hide monetary amounts'}
+              aria-label={
+                state.settings.privacyMode ? 'Disable privacy mask' : 'Hide monetary amounts'
+              }
             >
-              <Plus size={15} strokeWidth={2} aria-hidden="true" />
-              <span className="hide-sm">Add entry</span>
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn icon-btn-surface mobile-only"
-              onClick={() => setActiveTab('settings')}
-              aria-label="Open settings"
-            >
-              <Settings size={17} strokeWidth={1.75} />
+              {state.settings.privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
 
             <button
@@ -1233,20 +1837,13 @@ export const App: React.FC = () => {
               className="icon-btn icon-btn-surface"
               onClick={() =>
                 handleUpdateSettings({
-                  theme: state.settings.theme === 'dark' ? 'light' : 'dark',
+                  theme: state.settings.theme === 'light' ? 'dark' : 'light',
                 })
               }
-              aria-label={
-                state.settings.theme === 'dark'
-                  ? 'Switch to light theme'
-                  : 'Switch to dark theme'
-              }
+              title={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
+              aria-label={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
             >
-              {state.settings.theme === 'dark' ? (
-                <Sun size={17} strokeWidth={1.75} />
-              ) : (
-                <Moon size={17} strokeWidth={1.75} />
-              )}
+              {state.settings.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             </button>
 
             <div className="popover-wrap" ref={notifWrapRef}>
@@ -1254,112 +1851,114 @@ export const App: React.FC = () => {
                 type="button"
                 className="icon-btn icon-btn-surface"
                 onClick={() => setNotifOpen((o) => !o)}
+                title="Notifications"
                 aria-label="Open notifications"
-                aria-expanded={notifOpen}
               >
-                <Bell size={17} strokeWidth={1.75} />
-                {unreadCount > 0 && <span className="notif-count-badge">{unreadCount}</span>}
+                <Bell size={16} />
+                {unreadCount > 0 && (
+                  <span className="notif-count-badge tabular">{unreadCount}</span>
+                )}
               </button>
 
-              <div
-                className={`notif-popover ${notifOpen ? 'open' : ''}`}
-                role="region"
-                aria-label="Notifications"
-              >
+              <div className={`notif-popover ${notifOpen ? 'open' : ''}`} role="dialog">
                 <div
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '14px 16px',
+                    padding: '12px 14px',
                     borderBottom: '1px solid var(--hairline)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
                   }}
                 >
-                  <span style={{ fontSize: 14, fontWeight: 600 }}>Alerts &amp; reminders</span>
-                  {unreadCount > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ minHeight: 28, fontSize: 12 }}
-                      onClick={handleMarkAllRead}
-                    >
-                      Mark all read
-                    </button>
-                  )}
-                </div>
-
-                {state.notifications.length === 0 ? (
-                  <div
-                    style={{
-                      padding: '24px 16px',
-                      textAlign: 'center',
-                      fontSize: 13,
-                      color: 'var(--text-3)',
-                    }}
+                  <span style={{ fontWeight: 600, fontSize: 13.5 }}>Notifications</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleMarkAllRead}
                   >
-                    No alerts yet.
-                  </div>
-                ) : (
-                  <div className="hairline-list">
-                    {state.notifications.slice(0, 8).map((n) => (
+                    Mark all read
+                  </button>
+                </div>
+                <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                  {state.notifications.length === 0 ? (
+                    <div
+                      style={{
+                        padding: 20,
+                        textAlign: 'center',
+                        color: 'var(--text-3)',
+                        fontSize: 13,
+                      }}
+                    >
+                      No notifications delivered yet.
+                    </div>
+                  ) : (
+                    state.notifications.slice(0, 12).map((n) => (
                       <div
                         key={n.id}
-                        className="hairline-row"
                         style={{
-                          padding: '12px 16px',
-                          alignItems: 'flex-start',
-                          flexDirection: 'column',
-                          gap: 4,
-                          background: n.read ? undefined : 'var(--accent-tint)',
+                          padding: '10px 14px',
+                          borderBottom: '1px solid var(--hairline)',
+                          background: n.read ? 'transparent' : 'var(--accent-tint)',
                         }}
                       >
-                        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{n.title}</div>
-                        <div style={{ fontSize: 12.5, color: 'var(--text-2)' }}>{n.body}</div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{n.title}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>
+                          {n.body}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    ))
+                  )}
+                </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm quick-transaction"
+              aria-label="Add transaction"
+              onClick={() => {
+                setEditingTx(null);
+                setTxModalOpen(true);
+              }}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>Add transaction</span>
+            </button>
           </div>
         </header>
 
-        <main className="content-container">
-          {undoTx && (
-            <div
-              className="panel"
-              style={{
-                padding: '12px 18px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-              }}
-              role="status"
-            >
-              <span style={{ fontSize: 13.5 }}>
-                Deleted <strong>{undoTx.title}</strong>
-              </span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleUndoDelete}>
-                Undo
-              </button>
+        <main className="content-container" id="workspace-main" tabIndex={-1}>
+          {currentAppRoute === '/app/overview' && !state.accounts.length ? (
+            <div className="first-account">
+              <div><strong>Start with an account</strong>
+                <p>Add a bank account, wallet or card and enter its balance. Then record your first transaction.</p>
+              </div>
+              <button className="btn btn-primary" onClick={() => {
+                setEditingAccount(null);
+                setAccountModalOpen(true);
+              }}>Add account</button>
             </div>
-          )}
-
-          {activeTab === 'overview' && (
+          ) : <p className="page-hint" role="status">{page.hint}</p>}
+          <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-2)' }}>Loading workspace view…</div>}>
+          {currentAppRoute === '/app/overview' && (
             <OverviewView
               accounts={state.accounts}
               transactions={state.transactions}
               budgets={state.budgets}
               goals={state.goals}
               bills={state.bills}
+              subscriptions={state.subscriptions}
+              sips={state.sips}
               portfolio={portfolio}
               portfolioXirr={portfolioXirr}
               currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              widgets={state.settings.dashboardWidgets}
               currentMonthKey={currentMonthKey}
               prevMonthKey={prevMonthKey}
               recentMonthKeys={recentMonthKeys}
-              onNavigate={setActiveTab}
+              onNavigate={navigate}
+              onUpdateWidgets={handleUpdateWidgets}
               onOpenAddTransaction={() => {
                 setEditingTx(null);
                 setTxModalOpen(true);
@@ -1369,21 +1968,77 @@ export const App: React.FC = () => {
                 setEditingTx(tx);
                 setTxModalOpen(true);
               }}
-              onOpenTrade={(symbol) =>
-                setTradeModalState({ open: true, symbol, side: 'buy' })
-              }
+              onOpenTrade={() => setTradeModalState({ open: true, side: 'buy' })}
               onMarkBillPaid={handleMarkBillPaid}
-              onOpenAddBill={() => setBillModalOpen(true)}
             />
           )}
 
-          {activeTab === 'transactions' && (
+          {currentAppRoute === '/app/inbox' && (
+            <InboxView
+              transactions={state.transactions}
+              bills={state.bills}
+              budgets={state.budgets}
+              syncQueue={state.syncQueue}
+              unallocatedIncome={state.allocationPlan?.unallocatedIncome ?? 0}
+              currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              currentMonthKey={currentMonthKey}
+              onNavigate={navigate}
+              onApproveTransactionCategory={(txId, category, shouldCreateRule) => {
+                setState((prev) => {
+                  if (!prev) return prev;
+                  const target = prev.transactions.find((t) => t.id === txId);
+                  const nextRules =
+                    shouldCreateRule && target
+                      ? [
+                          createRuleFromCorrection({
+                            title: target.title,
+                            category,
+                            workspaceId: prev.activeWorkspaceId,
+                          }),
+                          ...(prev.categorizationRules ?? []),
+                        ]
+                      : prev.categorizationRules;
+                  return {
+                    ...prev,
+                    categorizationRules: nextRules,
+                    transactions: prev.transactions.map((t) =>
+                      t.id === txId ? { ...t, category, needsReview: false } : t
+                    ),
+                  };
+                });
+              }}
+            />
+          )}
+
+          {currentAppRoute === '/app/automations' && (
+            <AutomationsView
+              rules={automationRules}
+              onAddRule={(r) =>
+                setAutomationRules((prev) => [
+                  { ...r, id: `auto-${Date.now()}`, executionCount: 0 },
+                  ...prev,
+                ])
+              }
+              onToggleRule={(id) =>
+                setAutomationRules((prev) =>
+                  prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+                )
+              }
+              onDeleteRule={(id) =>
+                setAutomationRules((prev) => prev.filter((r) => r.id !== id))
+              }
+            />
+          )}
+
+          {currentAppRoute === '/app/transactions' && (
             <TransactionsView
               transactions={state.transactions}
-              budgets={state.budgets}
               accounts={state.accounts}
               bills={state.bills}
+              documents={state.documents}
               currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
               currentMonthKey={currentMonthKey}
               recentMonthKeys={recentMonthKeys}
               onOpenAddTransaction={() => {
@@ -1396,23 +2051,21 @@ export const App: React.FC = () => {
                 setTxModalOpen(true);
               }}
               onDeleteTransaction={handleDeleteTransaction}
-              onUpdateBudgetLimit={handleUpdateBudgetLimit}
-              onAddBudgetCategory={handleAddBudgetCategory}
               onOpenAddBill={() => setBillModalOpen(true)}
               onMarkBillPaid={handleMarkBillPaid}
               onDeleteBill={handleDeleteBill}
+              onOpenAddDocument={() => setDocModalOpen(true)}
+              onDeleteDocument={handleDeleteDocument}
             />
           )}
 
-          {activeTab === 'planning' && (
-            <PlanningView
+          {currentAppRoute === '/app/accounts' && (
+            <AccountsView
               accounts={state.accounts}
-              goals={state.goals}
-              bills={state.bills}
-              sips={state.sips}
               transactions={state.transactions}
+              reconciliations={state.reconciliations}
               currency={state.settings.currency}
-              currentMonthKey={currentMonthKey}
+              privacyMode={state.settings.privacyMode}
               onOpenAddAccount={() => {
                 setEditingAccount(null);
                 setAccountModalOpen(true);
@@ -1421,13 +2074,28 @@ export const App: React.FC = () => {
                 setEditingAccount(acc);
                 setAccountModalOpen(true);
               }}
-              onOpenAddGoal={() => setGoalModalOpen(true)}
-              onContributeGoal={handleContributeGoal}
+              onOpenReconcile={(acc) => setReconcileAccount(acc)}
               onPayLiability={handlePayLiability}
             />
           )}
 
-          {activeTab === 'portfolio' && (
+          {currentAppRoute === '/app/budgets' && (
+            <BudgetsView
+              budgets={state.budgets}
+              transactions={state.transactions}
+              subscriptions={state.subscriptions}
+              currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              currentMonthKey={currentMonthKey}
+              onUpdateBudgetLimit={handleUpdateBudgetLimit}
+              onAddBudgetCategory={handleAddBudgetCategory}
+              onAddSubscription={handleAddSubscription}
+              onToggleSubscriptionStatus={handleToggleSubscriptionStatus}
+              onDeleteSubscription={handleDeleteSubscription}
+            />
+          )}
+
+          {currentAppRoute === '/app/investments' && (
             <PortfolioView
               portfolio={portfolio}
               portfolioXirr={portfolioXirr}
@@ -1438,8 +2106,9 @@ export const App: React.FC = () => {
               corporateActions={state.corporateActions}
               priceAlerts={state.priceAlerts}
               currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
               marketProvider={state.settings.marketProvider}
-              accountMode={state.settings.accountMode}
+              accountMode={session.accountMode}
               currentMonthKey={currentMonthKey}
               isRefreshing={isRefreshingQuotes}
               onRefreshQuotes={() => void refreshAllQuotes()}
@@ -1458,7 +2127,102 @@ export const App: React.FC = () => {
             />
           )}
 
-          {activeTab === 'reports' && (
+          {currentAppRoute === '/app/goals' && (
+            <GoalsView
+              goals={state.goals}
+              startingWealth={subMoney(
+                addMoney(accSummary.totalAssetsCash, portfolio.totalMarketValue),
+                accSummary.totalLiabilities
+              )}
+              currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              onOpenAddGoal={() => setGoalModalOpen(true)}
+              onContributeGoal={handleContributeGoal}
+            />
+          )}
+
+          {(currentAppRoute === '/app/calendar' || currentAppRoute === '/app/planner') && (
+            <CalendarView
+              accounts={state.accounts}
+              transactions={state.transactions}
+              bills={state.bills}
+              subscriptions={state.subscriptions}
+              sips={state.sips}
+              goals={state.goals}
+              currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              currentMonthKey={currentMonthKey}
+            />
+          )}
+
+          {currentAppRoute === '/app/money-plan' && (
+            <MoneyPlanView
+              buckets={state.virtualBuckets ?? []}
+              unallocatedIncome={state.allocationPlan?.unallocatedIncome ?? 0}
+              profile={state.profile}
+              currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
+              onAddBucket={(bucket) =>
+                setState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        virtualBuckets: [
+                          ...(prev.virtualBuckets ?? []),
+                          { ...bucket, id: `bkt-${Date.now()}` },
+                        ],
+                      }
+                    : prev
+                )
+              }
+              onRedistribute={(fromId, toId, amt) =>
+                setState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        virtualBuckets: redistributeBuckets(
+                          prev.virtualBuckets ?? [],
+                          fromId,
+                          toId,
+                          amt
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onApplyAllocation={(_mode, assignments) =>
+                setState((prev) => {
+                  if (!prev) return prev;
+                  const map = new Map(assignments.map((a) => [a.bucketId, a.amount]));
+                  const assignedTotal = assignments.reduce((s, a) => addMoney(s, a.amount), 0);
+                  return {
+                    ...prev,
+                    virtualBuckets: (prev.virtualBuckets ?? []).map((b) => ({
+                      ...b,
+                      allocatedAmount: addMoney(b.allocatedAmount, map.get(b.id) ?? 0),
+                    })),
+                    allocationPlan: {
+                      id: prev.allocationPlan?.id ?? 'plan-default',
+                      workspaceId: prev.activeWorkspaceId ?? 'ws-personal',
+                      mode: _mode,
+                      unallocatedIncome: Math.max(
+                        0,
+                        subMoney(prev.allocationPlan?.unallocatedIncome ?? 0, assignedTotal)
+                      ),
+                      items: prev.allocationPlan?.items ?? [],
+                      updatedAt: Date.now(),
+                    },
+                  };
+                })
+              }
+              onClosePeriod={() =>
+                setState((prev) => (prev ? closeFinancialPeriod(prev) : prev))
+              }
+            />
+          )}
+
+          {currentAppRoute === '/app/reports' && (
             <ReportsView
               transactions={state.transactions}
               budgets={state.budgets}
@@ -1466,62 +2230,100 @@ export const App: React.FC = () => {
               portfolioXirr={portfolioXirr}
               cashBalance={accSummary.liquidCash}
               currency={state.settings.currency}
+              privacyMode={state.settings.privacyMode}
               currentMonthKey={currentMonthKey}
               recentMonthKeys={recentMonthKeys}
             />
           )}
 
-          {activeTab === 'settings' && (
+          {currentAppRoute === '/app/settings' && (
             <SettingsView
               session={session}
               settings={state.settings}
+              notificationPrefs={state.notificationPrefs}
+              notifications={state.notifications}
               fullState={state}
               isSyncing={isSyncing}
+              onNavigate={navigate}
               onUpdateSettings={handleUpdateSettings}
+              onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
               onSendTestNotification={handleSendTestNotification}
-              onImportState={(next) => setState(next)}
-              onResetDemoData={handleResetAccount}
               onFlushSync={() => void handleFlushSync()}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onSignOut={() => {
-                void signOutSession().then((localSession) => {
-                  syncedKeyRef.current = '';
-                  void hydrateForSession(localSession);
-                });
-              }}
+              onResetWorkspace={handleResetWorkspace}
+              onDeleteAccountData={handleDeleteAccountData}
+              onSignOut={() => void handleSignOut()}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
-      {/* Mobile Bottom Liquid Glass Tab Bar (5 tabs) */}
-      <nav className="mobile-tabbar" aria-label="Mobile navigation">
-        {mobileTabs.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`mobile-tab ${active ? 'active' : ''}`}
-              onClick={() => setActiveTab(item.id)}
-              aria-current={active ? 'page' : undefined}
-            >
-              <Icon size={22} strokeWidth={active ? 2.1 : 1.75} aria-hidden="true" />
-              <span>{item.shortLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Undo snackbar */}
+      {undoTx && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 24,
+            right: 24,
+            zIndex: 110,
+            background: 'var(--text)',
+            color: 'var(--surface)',
+            padding: '10px 16px',
+            borderRadius: 10,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            boxShadow: 'var(--sh-overlay)',
+            fontSize: 13,
+          }}
+        >
+          <span>Deleted &ldquo;{undoTx.title}&rdquo;</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ background: 'var(--accent)', color: '#fff', padding: '4px 10px' }}
+            onClick={handleUndoDelete}
+          >
+            Undo
+          </button>
+        </div>
+      )}
 
-      {/* Modals / Edge-Anchored Bottom Sheets */}
+      {/* Command Palette & Modals */}
+      <CommandPalette
+        pages={APP_NAV_ITEMS}
+        open={cmdkOpen}
+        onClose={() => setCmdkOpen(false)}
+        accounts={state.accounts}
+        transactions={state.transactions}
+        holdings={state.holdings}
+        goals={state.goals}
+        currency={state.settings.currency}
+        privacyMode={state.settings.privacyMode}
+        onNavigate={navigate}
+        onAction={(action) => {
+          if (action === 'new_tx') {
+            setEditingTx(null);
+            setTxModalOpen(true);
+          } else if (action === 'import_csv') {
+            setCsvImportOpen(true);
+          } else if (action === 'new_account') {
+            setEditingAccount(null);
+            setAccountModalOpen(true);
+          } else if (action === 'toggle_privacy') {
+            handleUpdateSettings({ privacyMode: !state.settings.privacyMode });
+          } else if (action === 'toggle_theme') {
+            handleUpdateSettings({
+              theme: state.settings.theme === 'light' ? 'dark' : 'light',
+            });
+          }
+        }}
+      />
+
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(nextSession) => {
-          syncedKeyRef.current = '';
-          void hydrateForSession(nextSession);
-        }}
+        onAuthenticated={handleAuthenticated}
       />
 
       <TransactionModal
@@ -1552,12 +2354,64 @@ export const App: React.FC = () => {
         onSave={handleSaveAccount}
       />
 
+      <ReconcileModal
+        open={reconcileAccount !== null}
+        onClose={() => setReconcileAccount(null)}
+        account={reconcileAccount}
+        transactions={state.transactions}
+        currency={state.settings.currency}
+        onReconcile={handleReconcileAccount}
+      />
+
+      <DocumentModal
+        open={docModalOpen}
+        onClose={() => setDocModalOpen(false)}
+        accounts={state.accounts}
+        onSave={handleAddDocument}
+      />
+
       <GoalModal
         open={goalModalOpen}
         onClose={() => setGoalModalOpen(false)}
         currency={state.settings.currency}
         accounts={state.accounts}
         onSave={handleAddGoal}
+      />
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onClose={() => {
+          setOnboardingOpen(false);
+          setState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  profile: prev.profile
+                    ? { ...prev.profile, onboardingCompleted: true }
+                    : {
+                        id: `prof-${Date.now()}`,
+                        profileType: 'salaried',
+                        onboardingCompleted: true,
+                        primaryIncomeType: 'salary',
+                        monthlyExpectedIncome: 50000,
+                        incomeFrequency: 'monthly',
+                        incomeStability: 'fixed',
+                        existingSavings: 0,
+                        essentialMonthlyExpenses: 20000,
+                        dependentsCount: 0,
+                        preferredCurrency: prev.settings.currency,
+                        preferredCategories: [],
+                        updatedAt: Date.now(),
+                      },
+                }
+              : prev
+          );
+        }}
+        existingProfile={state.profile}
+        currency={state.settings.currency}
+        onSaveProfile={(profile) =>
+          setState((prev) => (prev ? { ...prev, profile } : prev))
+        }
       />
 
       <CsvImportModal
@@ -1567,18 +2421,6 @@ export const App: React.FC = () => {
         existingTransactions={state.transactions}
         currency={state.settings.currency}
         onImportRows={handleImportCsvRows}
-      />
-
-      <TradeModal
-        open={tradeModalState.open}
-        onClose={() => setTradeModalState((s) => ({ ...s, open: false }))}
-        initialSymbol={tradeModalState.symbol}
-        initialSide={tradeModalState.side}
-        holdings={state.holdings}
-        accounts={state.accounts}
-        quotes={quotes}
-        currency={state.settings.currency}
-        onExecuteTrade={handleExecuteTrade}
       />
 
       <SipModal
@@ -1594,6 +2436,18 @@ export const App: React.FC = () => {
         onClose={() => setCorpActionModalOpen(false)}
         holdings={state.holdings}
         onApply={handleApplyCorporateAction}
+      />
+
+      <TradeModal
+        open={tradeModalState.open}
+        onClose={() => setTradeModalState({ open: false, side: 'buy' })}
+        initialSymbol={tradeModalState.symbol}
+        initialSide={tradeModalState.side}
+        holdings={state.holdings}
+        accounts={state.accounts}
+        quotes={quotes}
+        currency={state.settings.currency}
+        onExecuteTrade={handleExecuteTrade}
       />
 
       <BillModal
@@ -1614,3 +2468,5 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
+export default App;

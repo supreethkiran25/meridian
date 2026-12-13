@@ -8,7 +8,10 @@ interface AccountModalProps {
   onClose: () => void;
   currency: CurrencyCode;
   editingAccount: FinancialAccount | null;
-  onSave: (account: Omit<FinancialAccount, 'id' | 'updatedAt'>, existingId?: string) => void;
+  onSave: (
+    account: Omit<FinancialAccount, 'id' | 'updatedAt' | 'version' | 'openingBalance'>,
+    existingId?: string
+  ) => void;
 }
 
 const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [

@@ -1,5 +1,6 @@
 /**
- * Security & Sanitization Helpers (Phase 1)
+ * Security & Sanitization Helpers (Phase 3.5 Hardened)
+ * Note: Client-side password hashing has been removed; real authentication uses Supabase Auth.
  */
 
 const FORMULA_LEADING_CHARS = ['=', '+', '-', '@', '\t', '\r'];
@@ -25,7 +26,8 @@ export function isValidEmail(email: string): boolean {
 }
 
 /**
- * Computes SHA-256 hex digest using Web Crypto API for local auth & duplicate transaction hashes.
+ * Computes SHA-256 hex digest using Web Crypto API strictly for non-secret
+ * duplicate-import hashes and idempotency keys.
  */
 export async function sha256Hex(input: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
@@ -42,8 +44,4 @@ export async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-export async function hashPasswordLocal(password: string, salt: string): Promise<string> {
-  return sha256Hex(`meridian-auth-v1:${salt}:${password}`);
 }

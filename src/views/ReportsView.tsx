@@ -13,6 +13,7 @@ import {
   formatMonthLabel,
   formatSignedPercent,
   getMonthKey,
+  maskSensitiveAmount,
 } from '../utils/formatters';
 import { sanitizeCsvCell } from '../utils/security';
 
@@ -23,6 +24,7 @@ interface ReportsViewProps {
   portfolioXirr: number | null;
   cashBalance: number;
   currency: CurrencyCode;
+  privacyMode: boolean;
   currentMonthKey: string;
   recentMonthKeys: string[];
 }
@@ -36,9 +38,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   portfolioXirr,
   cashBalance,
   currency,
+  privacyMode,
   currentMonthKey,
   recentMonthKeys,
 }) => {
+  const showMoney = (amount: number, opts?: { decimals?: number; signed?: boolean }) =>
+    maskSensitiveAmount(formatMoney(amount, currency, opts), privacyMode);
   const [reportMonth, setReportMonth] = useState(currentMonthKey);
 
   const sixMonthSeries = useMemo(
@@ -168,11 +173,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="stat-card">
           <span className="stat-label">{formatMonthLabel(reportMonth)} net surplus</span>
           <span className="stat-figure tabular">
-            {formatMoney(monthTotals.netCashflow, currency, { signed: true })}
+            {showMoney(monthTotals.netCashflow, { signed: true })}
           </span>
           <span className="stat-delta tabular">
-            {formatMoney(monthTotals.income, currency, { decimals: 0 })} in ·{' '}
-            {formatMoney(monthTotals.expenses, currency, { decimals: 0 })} out
+            {showMoney(monthTotals.income, { decimals: 0 })} in ·{' '}
+            {showMoney(monthTotals.expenses, { decimals: 0 })} out
           </span>
         </div>
 
@@ -196,7 +201,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
           <div className="panel-body">
-            <GroupedBarChart data={sixMonthSeries} currency={currency} height={260} />
+            <GroupedBarChart data={sixMonthSeries} currency={currency} height={260} privacyMode={privacyMode} />
           </div>
         </section>
 
@@ -212,6 +217,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               slices={spendingSlices}
               currency={currency}
               centerLabel="Total spend"
+              privacyMode={privacyMode}
             />
           </div>
         </section>
@@ -247,10 +253,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div style={{ display: 'flex', gap: 16, alignItems: 'baseline' }}>
                     <span className="tabular" style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                      Cost {formatMoney(item.costBasis, currency, { decimals: 0 })}
+                      Cost {showMoney(item.costBasis, { decimals: 0 })}
                     </span>
                     <span className="tabular" style={{ fontSize: 14, fontWeight: 600 }}>
-                      {formatMoney(item.marketValue, currency, { decimals: 0 })}
+                      {showMoney(item.marketValue, { decimals: 0 })}
                     </span>
                     <span
                       className={`status-pill tabular ${
