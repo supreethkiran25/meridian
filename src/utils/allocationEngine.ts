@@ -1,5 +1,6 @@
 import type {
   AllocationMode,
+  PersistedLedgerState,
   BudgetCategory,
   FinancialAccount,
   FinancialGoal,
@@ -55,57 +56,53 @@ export function allocateIncome(params: {
   }
 
   let remaining = totalIncome;
-  const assignments: AllocationAssignment[] = [];
+  const amounts = sorted.map(() => 0);
+  const take = (index: number, requested: number) => {
+    const amount = Math.min(remaining, Math.max(0, roundMoney(requested)));
+    amounts[index] = addMoney(amounts[index], amount);
+    remaining = subMoney(remaining, amount);
+  };
+  const gaps = sorted.map(b => Math.max(0,
+    subMoney(b.targetAmount ?? 0, addMoney(b.allocatedAmount, b.rolloverBalance))
+  ));
+  // Round cumulative shares, so splitting a single paise can never create two.
+  const split = (weights: number[], denominator: number) => {
+    const pool = remaining;
+    let cumulative = 0;
+    weights.forEach((weight, index) => {
+      cumulative += weight;
+      take(index, subMoney(roundMoney(pool * cumulative / denominator), subMoney(pool, remaining)));
+    });
+  };
 
-  if (params.mode === 'percentage') {
-    for (const b of sorted) {
-      const pct = Math.max(0, params.customPercentages?.[b.id] ?? 100 / sorted.length);
-      const amt = roundMoney((totalIncome * pct) / 100);
-      assignments.push({
-        bucketId: b.id,
-        bucketName: b.name,
-        assignedAmount: amt,
-        priority: b.priority,
+  switch (params.mode) {
+    case 'percentage':
+      split(sorted.map(b => Math.max(0, params.customPercentages?.[b.id] ?? 100 / sorted.length)), 100);
+      break;
+    case 'fixed':
+      sorted.forEach((b, i) => take(i, params.customFixed?.[b.id] ?? b.targetAmount ?? 0));
+      break;
+    case 'envelope':
+    case 'zero_based':
+    case 'hybrid':
+      gaps.forEach((gap, i) => take(i, gap));
+      if (params.mode === 'zero_based') take(sorted.length - 1, remaining);
+      if (params.mode === 'hybrid') split(sorted.map(() => 1), sorted.length);
+      break;
+    case 'recommended': {
+      const weights = sorted.map(b => {
+        if (/rent|essential|grocer/i.test(b.category)) return 35;
+        if (/tax|bill|emi|utilit/i.test(b.category)) return 15;
+        if (/emergency|saving|invest|goal/i.test(b.category)) return 20;
+        return 10;
       });
-      remaining = subMoney(remaining, amt);
+      split(weights, weights.reduce((total, w) => total + w, 0));
+      break;
     }
-  } else if (params.mode === 'fixed' || params.mode === 'envelope') {
-    for (const b of sorted) {
-      const desired = Math.max(0, params.customFixed?.[b.id] ?? b.targetAmount ?? 0);
-      const assigned = Math.min(remaining, roundMoney(desired));
-      assignments.push({
-        bucketId: b.id,
-        bucketName: b.name,
-        assignedAmount: assigned,
-        priority: b.priority,
-      });
-      remaining = Math.max(0, subMoney(remaining, assigned));
-    }
-  } else {
-    // Recommended / Zero-based / Hybrid: priority-ordered allocation
-    const weights = sorted.map((b) => {
-      const cat = b.category.toLowerCase();
-      if (cat.includes('rent') || cat.includes('essential') || cat.includes('grocer')) return 35;
-      if (cat.includes('tax') || cat.includes('bill') || cat.includes('emi')) return 15;
-      if (cat.includes('emergency') || cat.includes('saving')) return 20;
-      if (cat.includes('invest') || cat.includes('goal')) return 20;
-      return 10;
-    });
-    const totalWeight = weights.reduce((s, w) => s + w, 0) || 1;
-    sorted.forEach((b, idx) => {
-      const amt =
-        idx === sorted.length - 1 && params.mode === 'zero_based'
-          ? Math.max(0, remaining)
-          : roundMoney((totalIncome * weights[idx]) / totalWeight);
-      assignments.push({
-        bucketId: b.id,
-        bucketName: b.name,
-        assignedAmount: amt,
-        priority: b.priority,
-      });
-      remaining = subMoney(remaining, amt);
-    });
   }
+  const assignments = sorted.map((b, i) => ({
+    bucketId: b.id, bucketName: b.name, assignedAmount: amounts[i], priority: b.priority,
+  }));
 
   const totalAssigned = roundMoney(
     assignments.reduce((s, a) => addMoney(s, a.assignedAmount), 0)
@@ -123,6 +120,33 @@ export function allocateIncome(params: {
   };
 }
 
+export function applyAllocation(state: PersistedLedgerState, mode: AllocationMode,
+  assignments: Array<{ bucketId: string; amount: number }>): PersistedLedgerState {
+  const plan = state.allocationPlan;
+  const buckets = state.virtualBuckets ?? [];
+  if (!plan) return state;
+  const amounts = new Map<string, number>();
+  let total = 0;
+  for (const { bucketId, amount } of assignments) {
+    if (!buckets.some(b => b.id === bucketId) || amounts.has(bucketId) ||
+        amount < 0 || roundMoney(amount) !== amount) return state;
+    amounts.set(bucketId, amount);
+    total = addMoney(total, amount);
+  }
+  if (total <= 0 || total > plan.unallocatedIncome) return state;
+  return {
+    ...state,
+    allocationPlan: { ...plan, mode, updatedAt: Date.now(), unallocatedIncome: subMoney(plan.unallocatedIncome, total) },
+    virtualBuckets: buckets.map(b => ({
+      ...b, allocatedAmount: addMoney(b.allocatedAmount, amounts.get(b.id) ?? 0),
+    })),
+  };
+}
+
+export function bucketBalance(b: VirtualBucket) {
+  return subMoney(addMoney(b.allocatedAmount, b.rolloverBalance), b.spentAmount);
+}
+
 export function redistributeBuckets(
   buckets: VirtualBucket[],
   fromBucketId: string,
@@ -132,17 +156,19 @@ export function redistributeBuckets(
   const move = roundMoney(Math.max(0, amount));
   if (move <= 0 || fromBucketId === toBucketId) return buckets;
   const source = buckets.find((b) => b.id === fromBucketId);
-  if (!source) return buckets;
-  const available = Math.max(0, subMoney(addMoney(source.allocatedAmount, source.rolloverBalance), source.spentAmount));
-  const actualMove = Math.min(move, available);
-  if (actualMove <= 0) return buckets;
+  if (!source || !buckets.some(b => b.id === toBucketId) || move > bucketBalance(source)) return buckets;
 
   return buckets.map((b) => {
     if (b.id === fromBucketId) {
-      return { ...b, allocatedAmount: Math.max(0, subMoney(b.allocatedAmount, actualMove)) };
+      const current = Math.min(move, b.allocatedAmount);
+      return {
+        ...b,
+        allocatedAmount: subMoney(b.allocatedAmount, current),
+        rolloverBalance: subMoney(b.rolloverBalance, subMoney(move, current)),
+      };
     }
     if (b.id === toBucketId) {
-      return { ...b, allocatedAmount: addMoney(b.allocatedAmount, actualMove) };
+      return { ...b, allocatedAmount: addMoney(b.allocatedAmount, move) };
     }
     return b;
   });

@@ -1,299 +1,176 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowRightLeft, Layers, Plus, Sparkles } from 'lucide-react';
-import type {
-  AllocationMode,
-  CurrencyCode,
-  FinancialProfile,
-  VirtualBucket,
-} from '../types/finance';
-import { allocateIncome } from '../utils/allocationEngine';
+import React, { useState } from 'react';
+import type { AllocationMode, CurrencyCode, VirtualBucket } from '../types/finance';
+import { allocateIncome, bucketBalance } from '../utils/allocationEngine';
 import { formatMoney, maskSensitiveAmount } from '../utils/formatters';
-import { addMoney, subMoney } from '../utils/money';
+import { addMoney, roundMoney, subMoney } from '../utils/money';
 
-interface MoneyPlanViewProps {
+interface Props {
   buckets: VirtualBucket[];
   unallocatedIncome: number;
-  profile?: FinancialProfile;
+  hasAccounts: boolean;
   currency: CurrencyCode;
   privacyMode: boolean;
+  onRecordIncome: () => void;
   onApplyAllocation: (mode: AllocationMode, assignments: Array<{ bucketId: string; amount: number }>) => void;
-  onRedistribute: (fromBucketId: string, toBucketId: string, amount: number) => void;
-  onAddBucket: (bucket: Omit<VirtualBucket, 'id'>) => void;
+  onRedistribute: (from: string, to: string, amount: number) => void;
+  onAddBucket: (name: string, target: number) => void;
   onOpenOnboarding: () => void;
-  onClosePeriod?: () => void;
+  onClosePeriod: () => void;
 }
 
-const MODES: Array<{ id: AllocationMode; label: string }> = [
-  { id: 'recommended', label: 'Recommended' },
-  { id: 'percentage', label: 'Percentage' },
-  { id: 'fixed', label: 'Fixed' },
-  { id: 'zero_based', label: 'Zero-based' },
-  { id: 'envelope', label: 'Envelope' },
-  { id: 'hybrid', label: 'Hybrid' },
-];
+const methods: Record<AllocationMode, [string, string]> = {
+  recommended: ['Suggested split', 'Give more weight to essentials like rent and groceries. Review the amounts below.'],
+  percentage: ['Percentages', 'Enter a percentage for each bucket. Leave all blank for equal shares.'],
+  fixed: ['Choose amounts', 'Enter how much to add to each bucket. Leave a field blank to add nothing.'],
+  envelope: ['Fill targets', 'Fill monthly targets in order, counting amounts already provided. Leave the rest unassigned.'],
+  zero_based: ['Zero-based', 'Fill targets in order and put all remaining income in the last bucket.'],
+  hybrid: ['Targets + equal shares', 'Fill targets in order and split the rest equally.'],
+};
 
-export const MoneyPlanView: React.FC<MoneyPlanViewProps> = ({
-  buckets,
-  unallocatedIncome,
-  profile,
-  currency,
-  privacyMode,
-  onApplyAllocation,
-  onRedistribute,
-  onAddBucket,
-  onOpenOnboarding,
-  onClosePeriod,
+const valid = (n: number) => n > 0 && Number.isSafeInteger(Math.round(n * 100)) && roundMoney(n) === n;
+
+export const MoneyPlanView: React.FC<Props> = ({
+  buckets, unallocatedIncome, hasAccounts, currency, privacyMode, onRecordIncome,
+  onApplyAllocation, onRedistribute, onAddBucket, onOpenOnboarding, onClosePeriod,
 }) => {
+  const [name, setName] = useState('');
+  const [target, setTarget] = useState('');
   const [mode, setMode] = useState<AllocationMode>('recommended');
-  const [incomeInput, setIncomeInput] = useState(
-    String(unallocatedIncome > 0 ? unallocatedIncome : profile?.monthlyExpectedIncome ?? 50000)
-  );
-  const [moveFrom, setMoveFrom] = useState(buckets[0]?.id ?? '');
-  const [moveTo, setMoveTo] = useState(buckets[1]?.id ?? buckets[0]?.id ?? '');
-  const [moveAmount, setMoveAmount] = useState('1000');
-  const [newName, setNewName] = useState('');
-  const [newTarget, setNewTarget] = useState('5000');
-
-  const fmt = (val: number, opts?: { decimals?: number }) =>
-    maskSensitiveAmount(formatMoney(val, currency, opts), privacyMode);
-
-  const preview = useMemo(
-    () =>
-      allocateIncome({
-        incomeAmount: parseFloat(incomeInput) || 0,
-        mode,
-        buckets,
-        profile,
-      }),
-    [incomeInput, mode, buckets, profile]
-  );
-
-  const handleApply = () => {
-    onApplyAllocation(
-      mode,
-      preview.assignments.map((a) => ({ bucketId: a.bucketId, amount: a.assignedAmount }))
-    );
-  };
-
-  const handleCreateBucket = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim()) return;
-    onAddBucket({
-      workspaceId: 'ws-personal',
-      name: newName.trim(),
-      category: newName.trim(),
-      allocatedAmount: 0,
-      spentAmount: 0,
-      rolloverBalance: 0,
-      targetAmount: Math.max(0, parseFloat(newTarget) || 0),
-      priority: buckets.length + 1,
-      resetPolicy: 'rollover',
-      accentHex: '#0f52ba',
-    });
-    setNewName('');
-  };
+  const [income, setIncome] = useState('');
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [move, setMove] = useState('');
+  const [notice, setNotice] = useState('');
+  const fmt = (n: number) => maskSensitiveAmount(formatMoney(n, currency, { decimals: 2 }), privacyMode);
+  const duplicate = buckets.some(b => b.name.toLowerCase() === name.trim().toLowerCase());
+  const amount = income ? Number(income) : unallocatedIncome;
+  const custom = Object.values(values).some(Boolean);
+  const shares = Object.fromEntries(buckets.map(b => [b.id, Number(values[b.id] || 0)]));
+  const total = Object.values(shares).reduce(addMoney, 0);
+  const invalid = Object.values(shares).some(n => n !== 0 && !valid(n));
+  const issue = !valid(amount) || amount > unallocatedIncome ? 'Enter a positive amount within your available income.'
+    : invalid ? 'Use positive values with up to two decimal places.'
+    : mode === 'percentage' && custom && total > 100 ? 'Percentages cannot exceed 100% in total.'
+    : mode === 'fixed' && total > amount ? 'Your amounts exceed the income selected.' : '';
+  const preview = allocateIncome({
+    mode, buckets, incomeAmount: issue ? 0 : amount,
+    customPercentages: custom ? shares : undefined, customFixed: shares,
+  });
+  const source = buckets.find(b => b.id === from) ?? buckets.find(b => bucketBalance(b) > 0) ?? buckets[0];
+  const destinations = buckets.filter(b => b !== source);
+  const destination = destinations.find(b => b.id === to) ?? destinations[0];
+  const available = source ? bucketBalance(source) : 0;
+  const canMove = valid(Number(move)) && Number(move) <= available && !!destination;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <h2 style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
-            Money Plan &amp; Virtual Buckets
-          </h2>
-          <p style={{ fontSize: 13.5, color: 'var(--text-2)' }}>
-            Assign every rupee a purpose using virtual envelopes without double-counting bank balances
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {onClosePeriod && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onClosePeriod}>
-              Close monthly period
-            </button>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenOnboarding}>
-            <Sparkles size={14} aria-hidden="true" />
-            Personalize financial profile
-          </button>
-        </div>
-      </div>
-
-      {/* Income Allocation Engine */}
-      <section className="panel" aria-label="Income allocation engine">
+    <div className="money-plan" onChange={() => setNotice('')}>
+      <section className="panel">
         <div className="panel-header">
           <div>
-            <h3 className="panel-title">Intelligent Income Allocation</h3>
-            <p className="panel-subtitle">
-              Virtual planning assignment — does not move real bank funds
-            </p>
+            <h2 className="panel-title">{unallocatedIncome < 0 ? 'Assigned above recorded income' : 'Income left to assign'}</h2>
+            <strong className="hero-value tabular">{fmt(Math.abs(unallocatedIncome))}</strong>
+            <p className="panel-subtitle">{unallocatedIncome < 0
+              ? 'Check edited or deleted income. New income covers this difference first.'
+              : 'Only recorded income counts. Assigning money here leaves bank balances unchanged.'}</p>
           </div>
-          <span className="status-pill status-neutral tabular">
-            Unallocated: {fmt(unallocatedIncome, { decimals: 0 })}
-          </span>
+          <button className="btn btn-primary" onClick={onRecordIncome}>{hasAccounts ? 'Record income' : 'Add account first'}</button>
         </div>
-        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <div className="field" style={{ minWidth: 180 }}>
-              <label className="field-label" htmlFor="alloc-income">
-                Income to assign ({currency})
-              </label>
-              <input
-                id="alloc-income"
-                type="number"
-                min="0"
-                className="input tabular"
-                value={incomeInput}
-                onChange={(e) => setIncomeInput(e.target.value)}
-              />
-            </div>
-
-            <div className="segmented" style={{ flexWrap: 'wrap' }}>
-              {MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`segmented-btn ${mode === m.id ? 'active' : ''}`}
-                  onClick={() => setMode(m.id)}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={handleApply}
-              disabled={preview.assignments.length === 0}
-            >
-              Assign to buckets
-            </button>
-          </div>
-
-          {preview.shortfall > 0 && (
-            <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--warning-bg)', color: 'var(--warning)', fontSize: 13 }}>
-              Shortfall of {fmt(preview.shortfall, { decimals: 0 })} — reduce fixed targets or switch to Recommended mode.
-            </div>
-          )}
-
-          <div className="hairline-list">
-            {preview.assignments.map((a) => (
-              <div key={a.bucketId} className="hairline-row">
-                <span style={{ fontWeight: 500, fontSize: 13.5 }}>{a.bucketName}</span>
-                <span className="tabular" style={{ fontWeight: 600, fontSize: 14 }}>
-                  +{fmt(a.assignedAmount, { decimals: 0 })}
-                </span>
-              </div>
-            ))}
-          </div>
+        <div className="panel-body plan-actions">
+          <button className="btn btn-secondary btn-sm" onClick={onOpenOnboarding}>Edit financial profile</button>
+          {buckets.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => {
+            if (!window.confirm('Close this period? Spending counters reset and unused rollover funds carry forward. This cannot be undone.')) return;
+            onClosePeriod();
+            setNotice('Period closed. Spending counters reset.');
+          }}>Close period</button>}
         </div>
       </section>
-
-      {/* Virtual Buckets Grid + Redistribution */}
-      <div className="grid-2-1">
-        <section className="panel" aria-label="Virtual money buckets">
-          <div className="panel-header">
-            <div>
-              <h3 className="panel-title">Virtual Money Buckets</h3>
-              <p className="panel-subtitle">{buckets.length} envelopes configured</p>
-            </div>
-          </div>
-          <div className="hairline-list">
-            {buckets.length === 0 ? (
-              <div className="panel-body" style={{ fontSize: 13, color: 'var(--text-3)' }}>
-                No buckets yet. Add your first virtual envelope on the right.
-              </div>
-            ) : (
-              buckets.map((b) => {
-                const available = addMoney(b.allocatedAmount, b.rolloverBalance);
-                const remaining = subMoney(available, b.spentAmount);
-                const pct = available > 0 ? Math.min(100, (b.spentAmount / available) * 100) : 0;
-                return (
-                  <div key={b.id} className="hairline-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Layers size={15} color={b.accentHex} aria-hidden="true" />
-                        <span style={{ fontWeight: 600, fontSize: 14 }}>{b.name}</span>
-                      </div>
-                      <span className="tabular" style={{ fontSize: 13.5, fontWeight: 600 }}>
-                        {fmt(remaining, { decimals: 0 })} left
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-3)' }}>
-                      <span>Allocated {fmt(available, { decimals: 0 })}</span>
-                      <span>Spent {fmt(b.spentAmount, { decimals: 0 })}</span>
-                    </div>
-                    <div className="progress-track">
-                      <div className="progress-fill" style={{ width: `${pct}%`, background: b.accentHex }} />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {notice && <p className="plan-feedback" role="status">{notice}</p>}
+      <div className="plan-layout">
+        <div className="plan-stack">
           <section className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title">Redistribute Buckets</h3>
-            </div>
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <select className="select" value={moveFrom} onChange={(e) => setMoveFrom(e.target.value)} aria-label="From bucket">
-                {buckets.map((b) => (
-                  <option key={b.id} value={b.id}>From: {b.name}</option>
-                ))}
-              </select>
-              <select className="select" value={moveTo} onChange={(e) => setMoveTo(e.target.value)} aria-label="To bucket">
-                {buckets.map((b) => (
-                  <option key={b.id} value={b.id}>To: {b.name}</option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min="1"
-                className="input tabular"
-                value={moveAmount}
-                onChange={(e) => setMoveAmount(e.target.value)}
-                aria-label="Amount to move"
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => onRedistribute(moveFrom, moveTo, parseFloat(moveAmount) || 0)}
-              >
-                <ArrowRightLeft size={14} aria-hidden="true" />
-                Move allocation
-              </button>
+            <div className="panel-header"><h2 className="panel-title">Your buckets</h2></div>
+            <div className="panel-body plan-stack">
+              {!buckets.length && <p>Create a bucket for each purpose, such as Rent, Groceries or Savings. A target is optional.</p>}
+              {buckets.map(b => (
+                <div key={b.id}>
+                  <div className="plan-line"><strong>{b.name}</strong><strong>{fmt(bucketBalance(b))} left</strong></div>
+                  <p className="panel-subtitle">Assigned {fmt(b.allocatedAmount)} · Carried over {fmt(b.rolloverBalance)} · Spent {fmt(b.spentAmount)}
+                    {!!b.targetAmount && <> · Target {fmt(b.targetAmount)}</>}</p>
+                </div>
+              ))}
+              <form className="plan-add" onSubmit={event => {
+                event.preventDefault();
+                if (!name.trim() || duplicate || (target && !valid(Number(target)))) return;
+                onAddBucket(name.trim(), Number(target));
+                setNotice(name.trim() + ' added. Select this category when recording expenses.');
+                setName(''); setTarget('');
+              }}>
+                <label>Bucket name<input className="input" required maxLength={50} placeholder="e.g. Groceries" value={name} onChange={e => setName(e.target.value)} /></label>
+                <label>Monthly target (₹)<input className="input" type="number" min="0.01" step="0.01" placeholder="Optional" value={target} onChange={e => setTarget(e.target.value)} /></label>
+                <button className="btn btn-secondary" disabled={duplicate || !name.trim()}>Add bucket</button>
+              </form>
+              {duplicate && <p role="alert">That bucket already exists.</p>}
             </div>
           </section>
-
           <section className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title">Create Virtual Bucket</h3>
+            <div className="panel-header"><h2 className="panel-title">Assign income</h2></div>
+            <div className="panel-body plan-stack">
+              {!buckets.length || unallocatedIncome <= 0 ? <p>
+                {!buckets.length && 'Add a bucket first. '}
+                {unallocatedIncome <= 0 && (hasAccounts ? 'Record income to start assigning it.' : 'Add an account, then record income.')}
+              </p> : <>
+                <div className="form-grid-2">
+                  <label>Amount to split (₹)<input className="input" type="number" min="0.01" step="0.01" max={unallocatedIncome} placeholder="All available income" value={income} onChange={e => setIncome(e.target.value)} /></label>
+                  <label>Split method<select className="select" value={mode} onChange={e => {setMode(e.target.value as AllocationMode); setValues({});}}>
+                    {Object.entries(methods).map(([id, [label]]) => <option key={id} value={id}>{label}</option>)}
+                  </select></label>
+                </div>
+                <p>{methods[mode][1]}</p>
+                {buckets.map(b => <div key={b.id} className="plan-line">
+                  <span>{b.name}</span>
+                  {(mode === 'percentage' || mode === 'fixed') && <input type="number" className="input" min="0" step="0.01"
+                    aria-label={b.name + (mode === 'fixed' ? ' amount in rupees' : ' percentage')}
+                    placeholder={mode === 'fixed' ? '₹' : '%'} value={values[b.id] ?? ''}
+                    onChange={e => setValues({...values, [b.id]: e.target.value})} />}
+                  {!issue && <strong>+{fmt(preview.assignments.find(a => a.bucketId === b.id)?.assignedAmount ?? 0)}</strong>}
+                </div>)}
+                <p role="status">{issue || (preview.totalAssigned ? 'Left after this split: ' + fmt(subMoney(unallocatedIncome, preview.totalAssigned)) :
+                  mode === 'envelope' ? 'No targets need funding. Choose another split method.' : 'Enter an amount to assign.')}</p>
+                <button className="btn btn-primary" disabled={!!issue || !preview.totalAssigned} onClick={() => {
+                  onApplyAllocation(mode, preview.assignments.map(a => ({bucketId:a.bucketId, amount:a.assignedAmount})));
+                  setIncome(''); setValues({}); setNotice('Income assigned. Your bucket balances are updated.');
+                }}>Assign {fmt(preview.totalAssigned)}</button>
+              </>}
             </div>
-            <form onSubmit={handleCreateBucket} className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <input
-                className="input"
-                placeholder="Bucket name (e.g. Travel, Tax Reserve)"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                required
-              />
-              <input
-                type="number"
-                min="0"
-                className="input tabular"
-                placeholder="Monthly target"
-                value={newTarget}
-                onChange={(e) => setNewTarget(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary btn-sm">
-                <Plus size={14} aria-hidden="true" />
-                Add bucket
-              </button>
-            </form>
           </section>
         </div>
+        <section className="panel">
+          <div className="panel-header"><h2 className="panel-title">Move between buckets</h2></div>
+          <div className="panel-body">
+            {buckets.length < 2 ? <p>Create at least two buckets to move money between them.</p>
+              : !buckets.some(b => bucketBalance(b) > 0) ? <p>Assign income to a bucket before moving money.</p>
+              : <form className="plan-stack" onSubmit={event => {
+                event.preventDefault();
+                if (!canMove) return;
+                onRedistribute(source.id, destination.id, Number(move));
+                setNotice('Moved from ' + source.name + ' to ' + destination.name + '.');
+                setMove(''); setFrom(''); setTo('');
+              }}>
+                <label>From<select className="select" value={source.id} onChange={e => { setFrom(e.target.value); setTo(''); setMove(''); }}>
+                  {buckets.map(b => <option key={b.id} value={b.id} disabled={bucketBalance(b) <= 0}>{b.name}</option>)}
+                </select></label>
+                <p>Available: {fmt(available)}</p>
+                <label>To<select className="select" value={destination.id} onChange={e => setTo(e.target.value)}>
+                  {destinations.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select></label>
+                <label>Amount (₹)<input className="input" required type="number" min="0.01" step="0.01" max={available} value={move} onChange={e => setMove(e.target.value)} /></label>
+                {move && <p role="status">{canMove ? destination.name + ' will have ' + fmt(addMoney(bucketBalance(destination), Number(move))) :
+                  'Enter a positive amount within the available balance.'}</p>}
+                <button className="btn btn-secondary" disabled={!canMove}>Move allocation</button>
+              </form>}
+          </div>
+        </section>
       </div>
     </div>
   );

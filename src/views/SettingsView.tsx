@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
-  Cloud,
   Download,
   KeyRound,
   LogOut,
@@ -23,7 +22,6 @@ import {
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
 } from '../services/notifications';
-import { isSupabaseConfigured } from '../services/supabaseClient';
 import type {
   AppRoute,
   AppSettings,
@@ -132,10 +130,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="panel" aria-label="Authentication and MFA">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">Account, security &amp; MFA</h2>
+            <h2 className="panel-title">Account security</h2>
             <p className="panel-subtitle">
-              {session.fullName} ({session.email}) ·{' '}
-              {session.accountMode === 'demo' ? 'Password-free Demo Sandbox' : 'Supabase Authenticated'}
+              {session.fullName} ({session.email})
             </p>
           </div>
           <span className={`status-pill ${session.accountMode === 'real' ? 'status-positive' : 'status-warning'}`}>
@@ -148,7 +145,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={onFlushSync} disabled={isSyncing}>
               <RefreshCw size={14} />
-              {isSyncing ? 'Syncing…' : `Flush offline queue (${fullState.syncQueue.length})`}
+              {isSyncing ? 'Syncing…' : `Sync changes (${fullState.syncQueue.length})`}
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={onSignOut}>
               <LogOut size={14} /> Sign out
@@ -158,13 +155,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Open admin console
               </button>
             )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-2)' }}>
-            <Cloud size={15} />
-            {isSupabaseConfigured
-              ? 'Supabase Auth & PostgreSQL RLS active.'
-              : 'Supabase .env keys not configured.'}
           </div>
 
           {session.provider === 'supabase' && (

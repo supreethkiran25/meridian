@@ -1002,3 +1002,18 @@ label:has(.file-picker:focus-visible) {
 @media (prefers-reduced-motion: reduce) {
   .sidebar, .overlay-scrim, .modal-card { transition: none; }
 }
+
+.money-plan, .plan-stack { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.money-plan { font-size: 14px; overflow-wrap: anywhere; }
+.money-plan p { color: var(--text-2); line-height: 1.55; }
+.money-plan .panel-header, .plan-actions, .plan-line, .plan-add {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+}
+.plan-line { justify-content: space-between; }
+.plan-line .input { width: 100px; }
+.plan-add { align-items: end; }
+.plan-add label { flex: 1 1 145px; }
+.money-plan label { display: grid; gap: 6px; font-size: 13px; min-width: 0; }
+.plan-layout { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(265px, 1fr); gap: 18px; align-items: start; }
+.plan-feedback { background: var(--accent-tint); padding: 12px; border-radius: 8px; }
+@media (max-width: 1020px) { .plan-layout { grid-template-columns: minmax(0, 1fr); } }

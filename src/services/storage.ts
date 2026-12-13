@@ -292,7 +292,7 @@ export async function flushOfflineSyncQueue(
       remainingQueue: state.syncQueue,
       lastSyncedAt: state.lastSyncedAt ?? Date.now(),
       mode: 'offline',
-      errorMessage: 'Supabase remote sync requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+      errorMessage: 'Sync is currently unavailable.',
     };
   }
 
@@ -344,7 +344,7 @@ export async function flushOfflineSyncQueue(
       mode: 'supabase',
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Supabase sync error';
+    const msg = err instanceof Error ? err.message : 'Unable to sync changes.';
     return {
       syncedCount: 0,
       remainingQueue: state.syncQueue.map((item) => {

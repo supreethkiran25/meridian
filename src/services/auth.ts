@@ -70,7 +70,7 @@ export async function signInWithSupabase(
 ): Promise<{ session: AuthSession | null; mfaRequiredFactorId?: string }> {
   if (!isSupabaseConfigured) {
     throw new Error(
-      'Supabase Auth is not configured in .env (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).'
+      'Sign-in is currently unavailable. Please try again later.'
     );
   }
   const cleanEmail = email.trim().toLowerCase();
@@ -124,7 +124,7 @@ export async function signUpWithSupabase(
 ): Promise<{ needsEmailVerification: boolean; session: AuthSession | null }> {
   if (!isSupabaseConfigured) {
     throw new Error(
-      'Supabase Auth is not configured in .env. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to register real accounts.'
+      'Account registration is currently unavailable. Please try again later.'
     );
   }
   const cleanName = sanitizeText(fullName, 64);
@@ -173,7 +173,7 @@ export async function signUpWithSupabase(
 
 export async function sendPasswordReset(email: string): Promise<void> {
   if (!isSupabaseConfigured) {
-    throw new Error('Password reset requires Supabase Auth configuration in .env.');
+    throw new Error('Password reset is currently unavailable. Please try again later.');
   }
   const cleanEmail = email.trim().toLowerCase();
   if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email address.');
@@ -187,7 +187,7 @@ export async function sendPasswordReset(email: string): Promise<void> {
 
 export async function resendVerificationEmail(email: string): Promise<void> {
   if (!isSupabaseConfigured) {
-    throw new Error('Email verification requires Supabase Auth configuration in .env.');
+    throw new Error('Email verification is currently unavailable. Please try again later.');
   }
   const sb = getSupabaseClient()!;
   const { error } = await sb.auth.resend({ type: 'signup', email: email.trim().toLowerCase() });
@@ -196,7 +196,7 @@ export async function resendVerificationEmail(email: string): Promise<void> {
 
 export async function updateSupabasePassword(newPassword: string): Promise<void> {
   if (!isSupabaseConfigured) {
-    throw new Error('Password update requires an active Supabase Auth session.');
+    throw new Error('Password updates are currently unavailable. Please try again later.');
   }
   if (newPassword.length < 8) {
     throw new Error('New password must be at least 8 characters.');
@@ -221,7 +221,7 @@ export async function listMfaFactors(): Promise<MfaFactorSummary[]> {
 
 export async function enrollTotpMfa(friendlyName = 'Meridian Authenticator'): Promise<MfaEnrollResult> {
   const sb = getSupabaseClient();
-  if (!sb) throw new Error('MFA enrollment requires Supabase Auth.');
+  if (!sb) throw new Error('Authenticator setup is currently unavailable. Please try again later.');
   const { data, error } = await sb.auth.mfa.enroll({
     factorType: 'totp',
     friendlyName,
@@ -236,7 +236,7 @@ export async function enrollTotpMfa(friendlyName = 'Meridian Authenticator'): Pr
 
 export async function verifyTotpMfa(factorId: string, code: string): Promise<void> {
   const sb = getSupabaseClient();
-  if (!sb) throw new Error('MFA verification requires Supabase Auth.');
+  if (!sb) throw new Error('Verification is currently unavailable. Please try again later.');
   const challenge = await sb.auth.mfa.challenge({ factorId });
   if (challenge.error || !challenge.data) {
     throw new Error(challenge.error?.message ?? 'Could not initiate MFA challenge.');

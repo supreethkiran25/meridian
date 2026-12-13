@@ -10,6 +10,8 @@ import { convertFromINR, convertToINR } from '../../utils/formatters';
 import { OverlayModal } from '../ui/OverlayModal';
 
 interface TransactionModalProps {
+  startWithIncome?: boolean;
+  bucketCategories?: string[];
   open: boolean;
   onClose: () => void;
   budgets: BudgetCategory[];
@@ -42,6 +44,8 @@ const INCOME_CATEGORIES = [
 ];
 
 export const TransactionModal: React.FC<TransactionModalProps> = ({
+  startWithIncome,
+  bucketCategories,
   open,
   onClose,
   budgets,
@@ -77,10 +81,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setNotes(editingTransaction.notes ?? '');
       setIsRefund(Boolean(editingTransaction.isRefund));
     } else {
-      setType('expense');
+      setType(startWithIncome ? 'income' : 'expense');
       setTitle('');
       setAmountInput('');
-      setCategory(budgets[0]?.name ?? 'Groceries & Blinkit');
+      setCategory(startWithIncome ? INCOME_CATEGORIES[0] : budgets[0]?.name ?? DEFAULT_EXPENSE_CATEGORIES[0]);
       setDate(new Date().toISOString().slice(0, 10));
       setAccountId(accounts[0]?.id ?? '');
       setToAccountId(accounts[1]?.id ?? accounts[0]?.id ?? '');
@@ -88,10 +92,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setIsRefund(false);
     }
     setError('');
-  }, [open, editingTransaction, budgets, accounts, currency]);
+  }, [open, startWithIncome, editingTransaction, budgets, accounts, currency]);
 
   const expenseCategories = Array.from(
-    new Set([...budgets.map((b) => b.name), ...DEFAULT_EXPENSE_CATEGORIES])
+    new Set([...budgets.map((b) => b.name), ...DEFAULT_EXPENSE_CATEGORIES, ...(bucketCategories ?? [])])
   );
 
   const categoryOptions =

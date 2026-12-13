@@ -41,7 +41,7 @@ export function applyTransactionToBuckets(
 
   return buckets.map((b) => {
     const matchesBucket =
-      (tx.bucketId && b.id === tx.bucketId) ||
+      tx.bucketId ? b.id === tx.bucketId :
       b.category.toLowerCase() === tx.category.toLowerCase();
     if (!matchesBucket) return b;
     return {
@@ -77,12 +77,12 @@ export function closeFinancialPeriod(
 }
 
 /**
- * Records an incoming income transaction into unallocatedIncome idempotently
- * so the same income transaction is never allocated twice.
+ * Apply or reverse income. Preserve deficits when assigned income is corrected.
  */
 export function recordUnallocatedIncome(
   state: PersistedLedgerState,
-  tx: Transaction
+  tx: Transaction,
+  direction: 1 | -1 = 1
 ): PersistedLedgerState {
   if (tx.type !== 'income' || tx.isRefund) return state;
   const currentUnallocated = state.allocationPlan?.unallocatedIncome ?? 0;
@@ -92,7 +92,7 @@ export function recordUnallocatedIncome(
       id: state.allocationPlan?.id ?? 'plan-default',
       workspaceId: state.activeWorkspaceId ?? 'ws-personal',
       mode: state.allocationPlan?.mode ?? 'recommended',
-      unallocatedIncome: addMoney(currentUnallocated, tx.amount),
+      unallocatedIncome: addMoney(currentUnallocated, direction * tx.amount),
       items: state.allocationPlan?.items ?? [],
       updatedAt: Date.now(),
     },

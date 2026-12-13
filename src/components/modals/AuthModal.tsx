@@ -93,7 +93,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           ? 'Reset password'
           : 'Sign in to Meridian'
       }
-      subtitle="Supabase Auth with PostgreSQL Row-Level Security & isolated storage."
+      subtitle="Use your email to access your workspace."
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div
@@ -116,8 +116,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
           <span>
             {isSupabaseConfigured
-              ? 'Real accounts never fabricate market quotes and keep data isolated via RLS.'
-              : 'Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable real accounts.'}
+              ? 'Keep your password and verification codes private.'
+              : 'Sign-in is currently unavailable.'}
           </span>
         </div>
 

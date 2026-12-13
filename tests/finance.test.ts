@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FEATURE_FLAGS } from '../src/config/featureFlags.ts';
-import { allocateIncome, generateFinancialInsights, redistributeBuckets } from '../src/utils/allocationEngine.ts';
+import { allocateIncome, applyAllocation, bucketBalance, generateFinancialInsights, redistributeBuckets } from '../src/utils/allocationEngine.ts';
 import { evaluateAutomationRules, type AutomationRule } from '../src/utils/automationEngine.ts';
 import { applyTransactionToBuckets, closeFinancialPeriod, recordUnallocatedIncome } from '../src/utils/financialEvents.ts';
 import { categorizeTransaction, createRuleFromCorrection } from '../src/utils/categorization.ts';
@@ -713,4 +713,56 @@ test('dbMappers: toDbAccount/fromDbAccount and toDbTransaction/fromDbTransaction
   const roundTx = fromDbTransaction({ ...dbTx, updated_at: new Date(tx.updatedAt).toISOString(), to_account_id: null, notes: null, bill_id: null, goal_id: null, is_refund: false, external_hash: null, idempotency_key: null }, 'HDFC •4812');
   assert.equal(roundTx.type, 'income');
   assert.equal(roundTx.date, '2026-12-14');
+});
+
+const planBuckets = ['Groceries', 'Savings', 'Rent'].map((name, i) => ({
+  id: name, workspaceId: 'ws-personal', name, category: name, priority: i + 1,
+  targetAmount: 20, allocatedAmount: 0, spentAmount: 0, rolloverBalance: 0,
+  resetPolicy: 'rollover' as const, accentHex: '#0f52ba',
+}));
+
+test('Money plan splits conserve paise and distinguish targets from fixed amounts', () => {
+  const buckets = planBuckets.map(b => ({ ...b, rolloverBalance: 5 }));
+  for (const mode of ['percentage', 'recommended', 'zero_based', 'fixed', 'hybrid', 'envelope'] as const) {
+    for (const incomeAmount of [0.01, 0.02, 12.34, 100]) {
+      const result = allocateIncome({ mode, buckets, incomeAmount });
+      assert.equal(addMoney(result.totalAssigned, result.unallocated), incomeAmount);
+      assert.ok(result.assignments.every(a => a.assignedAmount >= 0));
+      if (incomeAmount === 100) {
+        assert.equal(result.unallocated, mode === 'envelope' ? 55 : mode === 'fixed' ? 40 : 0);
+      }
+    }
+  }
+  const split = allocateIncome({ mode: 'percentage', buckets, incomeAmount: 100,
+    customPercentages: { Groceries: 25, Savings: 15, Rent: 10 } });
+  assert.equal(split.unallocated, 50);
+});
+
+test('Moving funds uses rollover exactly once and rejects invalid transfers', () => {
+  const buckets = planBuckets.map(b => ({ ...b }));
+  Object.assign(buckets[0], {allocatedAmount: 10, rolloverBalance: 40, spentAmount: 15});
+  for (const [target, amount] of [['Savings', 35.01], ['Groceries', 1], ['missing', 5], ['Rent', -1]] as const) {
+    assert.equal(redistributeBuckets(buckets, 'Groceries', target, amount), buckets);
+  }
+  const moved = redistributeBuckets(buckets, 'Groceries', 'Savings', 35);
+  assert.deepEqual(moved.map(bucketBalance), [0, 35, 0]);
+  assert.equal(redistributeBuckets(moved, 'Groceries', 'Rent', 1), moved);
+});
+
+test('Income corrections, duplicate assignment and undo preserve the plan balance', () => {
+  const state = normalizeLoadedState({virtualBuckets: planBuckets}, 'real');
+  const salary: Transaction = {id:'salary', title:'Salary', type:'income', amount:100,
+    account:'bank', category:'Salary', date:'2026-12-01', version:1, updatedAt:0};
+  const funded = recordUnallocatedIncome(state, salary);
+  const rows = [{bucketId:'Rent', amount:75}];
+  const assigned = applyAllocation(funded, 'fixed', rows);
+  assert.equal(assigned.allocationPlan?.unallocatedIncome, 25);
+  assert.equal(assigned.virtualBuckets?.[2].allocatedAmount, 75);
+  assert.equal(applyAllocation(assigned, 'fixed', rows), assigned);
+  assert.equal(applyAllocation(assigned, 'fixed', [{bucketId:'missing', amount:5}]), assigned);
+  assert.equal(recordUnallocatedIncome(assigned, {...salary, isRefund:true}), assigned);
+  const reversed = recordUnallocatedIncome(assigned, salary, -1);
+  assert.equal(reversed.allocationPlan?.unallocatedIncome, -75);
+  assert.equal(recordUnallocatedIncome(reversed, salary).allocationPlan?.unallocatedIncome, 25);
+  assert.equal(recordUnallocatedIncome(reversed, {...salary, amount:90}).allocationPlan?.unallocatedIncome, 15);
 });
