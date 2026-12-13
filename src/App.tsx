@@ -1,29 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BarChart3,
-  Bell,
-  Briefcase,
-  CalendarDays,
-  ChevronLeft,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  Inbox,
-  Landmark,
-  Menu,
-  Moon,
-  PieChart,
-  Plus,
-  Receipt,
-  Search,
-  Settings,
-  Sun,
-  Target,
-  UserCheck,
-  Wallet,
-  X,
-  Zap,
-} from 'lucide-react';
+import { ArrowLeft, BarChart3, Bell, Briefcase, CalendarDays, ChevronLeft, ChevronRight, Eye, EyeOff, Inbox, Landmark, Menu, Moon, PieChart, Plus, Receipt, Search, Settings, Sun, Target, UserCheck, Wallet, X, Zap } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { MobileTabBar } from './components/mobile/MobileTabBar';
 import './styles/mobile.css';
@@ -1872,7 +1848,18 @@ export const App: React.FC = () => {
 
         <header className="mobile-only-shell mobile-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <img src="/meridian.svg" alt="Meridian" width={30} height={30} style={{ borderRadius: 8, flexShrink: 0 }} />
+            {['/app/accounts', '/app/budgets', '/app/goals', '/app/planner', '/app/inbox', '/app/automations', '/app/reports'].includes(currentAppRoute) ? (
+              <button
+                type="button"
+                className="icon-btn icon-btn-surface"
+                onClick={() => navigate('/app/settings')}
+                aria-label="Back to You"
+              >
+                <ArrowLeft size={16} />
+              </button>
+            ) : (
+              <img src="/meridian.svg" alt="Meridian" width={30} height={30} style={{ borderRadius: 8, flexShrink: 0 }} />
+            )}
             <span className="mobile-topbar-title">{page.label}</span>
           </div>
           <div className="mobile-topbar-actions">
