@@ -961,12 +961,25 @@ body:has(.drawer-shade, .overlay-scrim.open) { overflow: hidden; }
   .sidebar { max-width: 92vw; }
 }
 @media (max-width: 680px) {
-  .topbar { height: auto; padding: 6px 12px; flex-wrap: wrap; gap: 4px; }
-  .topbar-left { width: 100%; gap: 8px; }
+  .topbar { height: 58px; padding: 0 12px 0 6px; gap: 0; }
+  .topbar-left { flex: 1; gap: 4px; }
   .topbar-left .cmdk-trigger { margin-left: auto; }
-  .topbar-actions { width: 100%; gap: 4px; }
-  .topbar-actions .quick-transaction { margin-left: auto; }
-  .topbar :is(.icon-btn,.btn,.cmdk-trigger) { min-width: 40px; min-height: 40px; }
+  .topbar-actions { gap: 4px; }
+  .topbar .page-title { font-size: 17px; }
+  .topbar :is(.icon-btn, .cmdk-trigger, .quick-transaction) {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .topbar :is(.icon-btn, .cmdk-trigger) { background: transparent; border: 0; }
+  .topbar :is(.icon-btn, .cmdk-trigger, .quick-transaction) svg { width: 20px; height: 20px; }
+  .topbar .quick-transaction { border-radius: 13px; }
+  .quick-transaction span { display: none; }
+  .topbar .popover-wrap { position: static; }
+  .topbar .notif-popover { top: calc(100% + 6px); right: 12px; max-height: calc(100dvh - 80px); }
+  .notif-count-badge { top: 2px; right: 1px; }
   .overlay-scrim { padding: 10px; }
   .modal-card { padding: 16px; max-height: 94dvh; }
   .form-grid-2, .form-grid-3 { grid-template-columns: minmax(0,1fr); }

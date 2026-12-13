@@ -389,8 +389,17 @@ export const App: React.FC = () => {
         setNotifOpen(false);
       }
     };
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setNotifOpen(false);
+      notifWrapRef.current?.querySelector('button')?.focus();
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', dismiss);
+    };
   }, [notifOpen]);
 
   const quotesRef = useRef(quotes);
@@ -1644,6 +1653,40 @@ export const App: React.FC = () => {
     billModalOpen || alertModalSymbol !== null;
   const collapsed = !compact && state.settings.sidebarCollapsed;
 
+  const displayControls = (
+    <>
+      <button
+        type="button"
+        className={compact ? 'nav-item' : 'icon-btn icon-btn-surface'}
+        onClick={() =>
+          handleUpdateSettings({ privacyMode: !state.settings.privacyMode })
+        }
+        title={state.settings.privacyMode ? 'Show amounts' : 'Hide amounts'}
+        aria-label={
+          state.settings.privacyMode ? 'Show amounts' : 'Hide amounts'
+        }
+      >
+        {state.settings.privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
+        {compact && (state.settings.privacyMode ? "Show amounts" : "Hide amounts")}
+      </button>
+
+      <button
+        type="button"
+        className={compact ? 'nav-item' : 'icon-btn icon-btn-surface'}
+        onClick={() =>
+          handleUpdateSettings({
+            theme: state.settings.theme === 'light' ? 'dark' : 'light',
+          })
+        }
+        title={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
+        aria-label={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
+      >
+        {state.settings.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+        {compact && (state.settings.theme === "light" ? "Switch to dark theme" : "Switch to light theme")}
+      </button>
+    </>
+  );
+
   return (
     <div className="app-shell">
       {/* Collapsible Desktop Sidebar & Mobile Drawer */}
@@ -1737,6 +1780,7 @@ export const App: React.FC = () => {
               </button>
             );
           })}
+          {compact && displayControls}
         </nav>
 
         <div className="sidebar-footer">
@@ -1822,41 +1866,16 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="icon-btn icon-btn-surface"
-              onClick={() =>
-                handleUpdateSettings({ privacyMode: !state.settings.privacyMode })
-              }
-              title={state.settings.privacyMode ? 'Disable privacy mask' : 'Hide monetary amounts'}
-              aria-label={
-                state.settings.privacyMode ? 'Disable privacy mask' : 'Hide monetary amounts'
-              }
-            >
-              {state.settings.privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn icon-btn-surface"
-              onClick={() =>
-                handleUpdateSettings({
-                  theme: state.settings.theme === 'light' ? 'dark' : 'light',
-                })
-              }
-              title={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
-              aria-label={`Switch to ${state.settings.theme === 'light' ? 'dark' : 'light'} theme`}
-            >
-              {state.settings.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-            </button>
-
+            {!compact && displayControls}
             <div className="popover-wrap" ref={notifWrapRef}>
               <button
                 type="button"
                 className="icon-btn icon-btn-surface"
                 onClick={() => setNotifOpen((o) => !o)}
                 title="Notifications"
-                aria-label="Open notifications"
+                aria-label={unreadCount ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+                aria-expanded={notifOpen}
+                aria-controls="notifications"
               >
                 <Bell size={16} />
                 {unreadCount > 0 && (
@@ -1864,7 +1883,7 @@ export const App: React.FC = () => {
                 )}
               </button>
 
-              <div className={`notif-popover ${notifOpen ? 'open' : ''}`} role="dialog">
+              <div className={`notif-popover ${notifOpen ? 'open' : ''}`} role="dialog" id="notifications" aria-label="Notifications" inert={!notifOpen}>
                 <div
                   style={{
                     padding: '12px 14px',
@@ -1920,6 +1939,7 @@ export const App: React.FC = () => {
               type="button"
               className="btn btn-primary btn-sm quick-transaction"
               aria-label="Add transaction"
+              title="Add transaction"
               onClick={() => {
                 setEditingTx(null);
                 setTxModalOpen(true);
