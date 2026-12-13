@@ -141,23 +141,24 @@ function buildRecentMonths(count = 6): {
 
 const APP_NAV_ITEMS: Array<{
   route: AppRoute;
+  section: 'Core' | 'Planning' | 'Wealth & Insights' | 'System';
   label: string;
   hint: string;
   keywords: string;
   icon: React.FC<{ size?: number; strokeWidth?: number }>;
 }> = [
-  { route: '/app/overview', label: 'Overview', hint: 'See your balances, spending and upcoming bills.', keywords: 'dashboard widgets net worth cash flow', icon: Landmark },
-  { route: '/app/inbox', label: 'Inbox', hint: 'Review transactions and bills that need attention.', keywords: 'uncategorized overdue reminders', icon: Inbox },
-  { route: '/app/transactions', label: 'Transactions', hint: 'Record income and expenses, import statements or save documents.', keywords: 'salary rent payments transfers ledger vault receipts csv', icon: Receipt },
-  { route: '/app/accounts', label: 'Accounts', hint: 'Add bank accounts, cards and loans or check balances against statements.', keywords: 'wallet UPI reconcile brokerage', icon: Wallet },
-  { route: '/app/money-plan', label: 'Money plan', hint: 'Divide your income between bills, savings and everyday spending.', keywords: 'salary buckets envelopes allocation', icon: PieChart },
-  { route: '/app/budgets', label: 'Budgets', hint: 'Set spending limits and manage subscriptions.', keywords: 'monthly categories recurring', icon: PieChart },
-  { route: '/app/investments', label: 'Investments', hint: 'Track holdings, record trades and set price alerts.', keywords: 'wealth stocks equity ETF mutual funds SIP dividends XIRR portfolio buy sell', icon: Briefcase },
-  { route: '/app/goals', label: 'Savings goals', hint: 'Set a target and compare ways to reach it.', keywords: 'scenario simulator', icon: Target },
-  { route: '/app/planner', label: 'Calendar', hint: 'Check due dates and see your projected balance.', keywords: 'planner forecast cash flow rent bills EMI SIP', icon: CalendarDays },
-  { route: '/app/reports', label: 'Reports', hint: 'Review spending trends and balance history.', keywords: 'analytics charts', icon: BarChart3 },
-  { route: '/app/automations', label: 'Automations', hint: 'Create rules to organize transactions automatically.', keywords: 'merchant categories', icon: Zap },
-  { route: '/app/settings', label: 'Settings', hint: 'Manage security, notifications and data exports.', keywords: 'password MFA privacy theme profile delete backup workspace', icon: Settings },
+  { route: '/app/overview', section: 'Core', label: 'Overview', hint: 'See your balances, spending and upcoming bills.', keywords: 'dashboard widgets net worth cash flow', icon: Landmark },
+  { route: '/app/inbox', section: 'Core', label: 'Inbox', hint: 'Review transactions and bills that need attention.', keywords: 'uncategorized overdue reminders', icon: Inbox },
+  { route: '/app/transactions', section: 'Core', label: 'Transactions', hint: 'Record income and expenses, import statements or save documents.', keywords: 'salary rent payments transfers ledger vault receipts csv', icon: Receipt },
+  { route: '/app/accounts', section: 'Core', label: 'Accounts', hint: 'Add bank accounts, cards and loans or check balances against statements.', keywords: 'wallet UPI reconcile brokerage', icon: Wallet },
+  { route: '/app/money-plan', section: 'Planning', label: 'Money plan', hint: 'Divide your income between bills, savings and everyday spending.', keywords: 'salary buckets envelopes allocation', icon: PieChart },
+  { route: '/app/budgets', section: 'Planning', label: 'Budgets', hint: 'Set spending limits and manage subscriptions.', keywords: 'monthly categories recurring', icon: PieChart },
+  { route: '/app/goals', section: 'Planning', label: 'Savings goals', hint: 'Set a target and compare ways to reach it.', keywords: 'scenario simulator', icon: Target },
+  { route: '/app/planner', section: 'Planning', label: 'Calendar', hint: 'Check due dates and see your projected balance.', keywords: 'planner forecast cash flow rent bills EMI SIP', icon: CalendarDays },
+  { route: '/app/investments', section: 'Wealth & Insights', label: 'Investments', hint: 'Track holdings, record trades and set price alerts.', keywords: 'wealth stocks equity ETF mutual funds SIP dividends XIRR portfolio buy sell', icon: Briefcase },
+  { route: '/app/reports', section: 'Wealth & Insights', label: 'Reports', hint: 'Review spending trends and balance history.', keywords: 'analytics charts', icon: BarChart3 },
+  { route: '/app/automations', section: 'System', label: 'Automations', hint: 'Create rules to organize transactions automatically.', keywords: 'merchant categories', icon: Zap },
+  { route: '/app/settings', section: 'System', label: 'Settings', hint: 'Manage security, notifications and data exports.', keywords: 'password MFA privacy theme profile delete backup workspace', icon: Settings },
 ];
 
 
@@ -1752,7 +1753,9 @@ export const App: React.FC = () => {
           </div>
         )}
         <nav className="nav-list">
-          {APP_NAV_ITEMS.map((item) => {
+          {APP_NAV_ITEMS.map((item, idx) => {
+            const prevSection = idx > 0 ? APP_NAV_ITEMS[idx - 1].section : null;
+            const showHeader = item.section !== prevSection;
             const Icon = item.icon;
             const active = currentAppRoute === item.route;
             let badge: number | null = null;
@@ -1762,22 +1765,28 @@ export const App: React.FC = () => {
             if (item.route === '/app/goals') badge = state.goals.length;
 
             return (
-              <button
-                key={item.route}
-                type="button"
-                className={`nav-item ${active ? 'active' : ''}`}
-                title={item.hint}
-                aria-label={item.label}
-                onClick={() => {
-                  navigate(item.route);
-                  setMobileNavOpen(false);
-                }}
-                aria-current={active ? 'page' : undefined}
-              >
-                <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
-                <span className="nav-label">{item.label}</span>
-                {badge !== null && badge > 0 && <span className="nav-badge tabular">{badge}</span>}
-              </button>
+              <React.Fragment key={item.route}>
+                {showHeader && (
+                  <div className="sidebar-section-label" style={{ marginTop: idx === 0 ? 0 : 8 }}>
+                    {item.section}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className={`nav-item ${active ? 'active' : ''}`}
+                  title={item.hint}
+                  aria-label={item.label}
+                  onClick={() => {
+                    navigate(item.route);
+                    setMobileNavOpen(false);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                >
+                  <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="nav-label">{item.label}</span>
+                  {badge !== null && badge > 0 && <span className="nav-badge tabular">{badge}</span>}
+                </button>
+              </React.Fragment>
             );
           })}
           {compact && displayControls}
