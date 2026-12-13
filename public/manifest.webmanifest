@@ -1,0 +1,17 @@
+{
+  "name": "Meridian",
+  "short_name": "Meridian",
+  "description": "Personal finance, money allocation, and investment portfolio workbench.",
+  "start_url": "/app/overview",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#0f52ba",
+  "icons": [
+    {
+      "src": "/meridian.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

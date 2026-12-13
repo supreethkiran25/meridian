@@ -1,0 +1,202 @@
+/* Meridian Scoped Mobile Web Experience (strictly <= 767px; desktop untouched) */
+
+.mobile-only-shell {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Hide desktop sidebar & topbar on mobile */
+  .app-shell > .sidebar,
+  .app-shell .topbar {
+    display: none !important;
+  }
+
+  .app-shell {
+    display: block;
+    min-height: 100dvh;
+  }
+
+  .main-area {
+    min-height: 100dvh;
+    padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .content-container {
+    padding: 12px 14px 24px !important;
+    max-width: 100% !important;
+    overflow-x: hidden;
+  }
+
+  .mobile-only-shell {
+    display: block;
+  }
+
+  /* Native-style compact mobile topbar */
+  .mobile-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  @supports (backdrop-filter: blur(18px)) {
+    .mobile-topbar {
+      background: color-mix(in srgb, var(--surface) 84%, transparent);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+    }
+  }
+
+  .mobile-topbar-title {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .mobile-topbar-actions .icon-btn,
+  .mobile-topbar-actions .btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  /* Fixed 5-tab liquid-glass bottom navigation */
+  .mobile-tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--hairline);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.06);
+  }
+
+  @supports (backdrop-filter: blur(20px)) {
+    .mobile-tabbar {
+      background: color-mix(in srgb, var(--surface) 86%, transparent);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+    }
+  }
+
+  .mobile-tab-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 46px;
+    padding: 4px 2px;
+    font-size: 10.5px;
+    font-weight: 500;
+    border-radius: 12px;
+    transition: color 0.15s ease, transform 0.12s ease;
+    cursor: pointer;
+  }
+
+  .mobile-tab-btn:active {
+    transform: scale(0.95);
+  }
+
+  .mobile-tab-btn.active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mobile-tab-btn.featured {
+    color: var(--accent);
+  }
+
+  .mobile-tab-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 28px;
+    border-radius: 999px;
+  }
+
+  .mobile-tab-btn.featured.active .mobile-tab-pill {
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  /* Touch-friendly cards & grids */
+  .stat-grid,
+  .stat-grid-4,
+  .grid-2-1,
+  .grid-1-1,
+  .form-grid-2,
+  .form-grid-3 {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+
+  .networth-summary-bar {
+    padding: 18px 16px !important;
+    gap: 14px !important;
+  }
+
+  .hero-value {
+    font-size: 28px !important;
+  }
+
+  /* Native bottom-sheet modals on mobile */
+  .overlay-scrim {
+    align-items: flex-end !important;
+    padding: 0 !important;
+  }
+
+  .modal-card {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: 92dvh !important;
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    border-top-left-radius: 20px !important;
+    border-top-right-radius: 20px !important;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .btn,
+  .input,
+  .select {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-tab-btn {
+    transition: none;
+  }
+}

@@ -25,6 +25,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
+import { MobileTabBar } from './components/mobile/MobileTabBar';
+import './styles/mobile.css';
 import { AccountModal } from './components/modals/AccountModal';
 import { AlertModal } from './components/modals/AlertModal';
 import { AuthModal } from './components/modals/AuthModal';
@@ -90,7 +92,7 @@ import {
 } from './utils/calculations';
 import type { ImportPreviewRow } from './utils/csvImport';
 import { addMoney, computeTradeValue, roundMoney, subMoney } from './utils/money';
-import { redistributeBuckets } from './utils/allocationEngine';
+import { applyAllocation, redistributeBuckets } from './utils/allocationEngine';
 import {
   applyTransactionToBuckets,
   closeFinancialPeriod,
@@ -234,6 +236,7 @@ export const App: React.FC = () => {
   // Modals & Overlays
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [incomeEntry, setIncomeEntry] = useState(false);
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -713,7 +716,8 @@ export const App: React.FC = () => {
         ),
         settings: { ...prev.settings, cashBalance: summary.liquidCash },
       };
-      return existingId ? nextState : recordUnallocatedIncome(nextState, savedTx);
+      const original = existingId && prev.transactions.find(t => t.id === existingId);
+      return recordUnallocatedIncome(original ? recordUnallocatedIncome(nextState, original, -1) : nextState, savedTx);
     });
   };
 
@@ -727,7 +731,7 @@ export const App: React.FC = () => {
       const nextBuckets = applyTransactionToBuckets(prev.virtualBuckets ?? [], target, -1);
       const summary = computeAccountBalances(nextAccounts);
       return {
-        ...prev,
+        ...recordUnallocatedIncome(prev, target, -1),
         accounts: nextAccounts,
         virtualBuckets: nextBuckets,
         transactions: prev.transactions.filter((t) => t.id !== id),
@@ -756,7 +760,8 @@ export const App: React.FC = () => {
       const nextAccounts = applyTxBalanceDelta(prev.accounts, restored, 1);
       const summary = computeAccountBalances(nextAccounts);
       return {
-        ...prev,
+        ...recordUnallocatedIncome(prev, restored),
+        virtualBuckets: applyTransactionToBuckets(prev.virtualBuckets ?? [], restored, 1),
         accounts: nextAccounts,
         transactions: [restored, ...prev.transactions],
         syncQueue: enqueueSync(
@@ -801,7 +806,8 @@ export const App: React.FC = () => {
 
       const summary = computeAccountBalances(nextAccounts);
       return {
-        ...prev,
+        ...importedTxs.reduce((ledger, tx) => recordUnallocatedIncome(ledger, tx), prev),
+        virtualBuckets: importedTxs.reduce((buckets, tx) => applyTransactionToBuckets(buckets, tx, 1), prev.virtualBuckets ?? []),
         accounts: nextAccounts,
         transactions: [...importedTxs, ...prev.transactions],
         syncQueue: enqueueSync(prev.syncQueue, 'transaction', importedTxs[0].id, 'upsert', 1),
@@ -1857,6 +1863,36 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        <header className="mobile-only-shell mobile-topbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 13 }} aria-hidden="true">
+              M
+            </div>
+            <span className="mobile-topbar-title">{page.label}</span>
+          </div>
+          <div className="mobile-topbar-actions">
+            <button
+              type="button"
+              className="icon-btn icon-btn-surface"
+              onClick={() => handleUpdateSettings({ privacyMode: !state.settings.privacyMode })}
+              aria-label={state.settings.privacyMode ? 'Disable privacy mask' : 'Hide monetary amounts'}
+            >
+              {state.settings.privacyMode ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setEditingTx(null);
+                setTxModalOpen(true);
+              }}
+              aria-label="Add transaction"
+            >
+              <Plus size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
         <header className="topbar">
           <div className="topbar-left">
             <button
@@ -2204,23 +2240,36 @@ export const App: React.FC = () => {
             <MoneyPlanView
               buckets={state.virtualBuckets ?? []}
               unallocatedIncome={state.allocationPlan?.unallocatedIncome ?? 0}
-              profile={state.profile}
+              hasAccounts={state.accounts.length > 0}
+              onRecordIncome={() => {
+                if (!state.accounts.length) {
+                  setEditingAccount(null);
+                  setAccountModalOpen(true);
+                  return;
+                }
+                setEditingTx(null);
+                setIncomeEntry(true);
+                setTxModalOpen(true);
+              }}
               currency={state.settings.currency}
               privacyMode={state.settings.privacyMode}
               onOpenOnboarding={() => setOnboardingOpen(true)}
-              onAddBucket={(bucket) =>
-                setState((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        virtualBuckets: [
-                          ...(prev.virtualBuckets ?? []),
-                          { ...bucket, id: `bkt-${Date.now()}` },
-                        ],
-                      }
-                    : prev
-                )
-              }
+              onAddBucket={(name, targetAmount) => {
+                const id = crypto.randomUUID();
+                setState(prev => {
+                  const buckets = prev?.virtualBuckets ?? [];
+                  if (!prev || buckets.some(b => b.name.toLowerCase() === name.toLowerCase())) return prev;
+                  return {
+                    ...prev,
+                    virtualBuckets: [...buckets, {
+                      id, name, category: name, targetAmount,
+                      workspaceId: prev.activeWorkspaceId ?? 'ws-personal',
+                      allocatedAmount: 0, spentAmount: 0, rolloverBalance: 0,
+                      priority: buckets.length + 1, resetPolicy: 'rollover', accentHex: '#0f52ba',
+                    }],
+                  };
+                });
+              }}
               onRedistribute={(fromId, toId, amt) =>
                 setState((prev) =>
                   prev
@@ -2236,30 +2285,8 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onApplyAllocation={(_mode, assignments) =>
-                setState((prev) => {
-                  if (!prev) return prev;
-                  const map = new Map(assignments.map((a) => [a.bucketId, a.amount]));
-                  const assignedTotal = assignments.reduce((s, a) => addMoney(s, a.amount), 0);
-                  return {
-                    ...prev,
-                    virtualBuckets: (prev.virtualBuckets ?? []).map((b) => ({
-                      ...b,
-                      allocatedAmount: addMoney(b.allocatedAmount, map.get(b.id) ?? 0),
-                    })),
-                    allocationPlan: {
-                      id: prev.allocationPlan?.id ?? 'plan-default',
-                      workspaceId: prev.activeWorkspaceId ?? 'ws-personal',
-                      mode: _mode,
-                      unallocatedIncome: Math.max(
-                        0,
-                        subMoney(prev.allocationPlan?.unallocatedIncome ?? 0, assignedTotal)
-                      ),
-                      items: prev.allocationPlan?.items ?? [],
-                      updatedAt: Date.now(),
-                    },
-                  };
-                })
+              onApplyAllocation={(mode, assignments) =>
+                setState(prev => prev ? applyAllocation(prev, mode, assignments) : prev)
               }
               onClosePeriod={() =>
                 setState((prev) => (prev ? closeFinancialPeriod(prev) : prev))
@@ -2334,6 +2361,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      <MobileTabBar currentRoute={currentAppRoute} onNavigate={navigate} />
+
       {/* Command Palette & Modals */}
       <CommandPalette
         pages={APP_NAV_ITEMS}
@@ -2372,8 +2401,11 @@ export const App: React.FC = () => {
       />
 
       <TransactionModal
+        startWithIncome={incomeEntry}
+        bucketCategories={state.virtualBuckets?.map(b => b.category)}
         open={txModalOpen && !accountModalOpen}
         onClose={() => {
+          setIncomeEntry(false);
           setTxModalOpen(false);
           setEditingTx(null);
         }}
