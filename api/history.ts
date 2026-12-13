@@ -1,5 +1,3 @@
-import { resolveServerHistory } from '../server/marketService';
-
 interface VercelReq {
   query?: Record<string, string | string[] | undefined>;
 }
@@ -11,8 +9,8 @@ interface VercelRes {
 
 export default async function handler(req: VercelReq, res: VercelRes) {
   const rawSym = req.query?.symbol;
-  const symbol = Array.isArray(rawSym) ? rawSym[0] : rawSym;
-  if (!symbol || !symbol.trim()) {
+  const symbol = (Array.isArray(rawSym) ? rawSym[0] : rawSym)?.trim().toUpperCase();
+  if (!symbol) {
     res.status(400).json({ error: 'Missing required symbol query parameter.' });
     return;
   }
@@ -20,21 +18,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const rawRange = req.query?.range;
   const range = (Array.isArray(rawRange) ? rawRange[0] : rawRange) ?? '1M';
 
-  try {
-    const payload = await resolveServerHistory({
-      symbol,
-      range,
-      env: process.env,
-    });
-
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
-    res.status(200).json(payload);
-  } catch {
-    res.status(502).json({
-      symbol: symbol.trim().toUpperCase(),
-      source: 'unavailable',
-      points: [],
-      error: 'Market history upstream error',
-    });
-  }
+  res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+  res.status(200).json({
+    symbol,
+    range,
+    source: 'unavailable',
+    points: [],
+  });
 }
