@@ -134,7 +134,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   : 'Sign in to Meridian'}
               </h1>
               <p style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
-                Real user accounts require verified Supabase authentication &amp; RLS.
+                {mfaFactorId ? "Use the code from your authenticator app." : mode === "reset-password" ? "Choose a password you haven’t used before." : tab === "forgot" ? "We’ll email you a reset link." : tab === "signup" ? "Use an email address you can verify." : "Enter your email and password to continue."}
               </p>
             </div>
           </div>
@@ -217,7 +217,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             ) : mfaFactorId ? (
               <div className="field">
                 <label className="field-label" htmlFor="mfa-totp-code">
-                  6-digit TOTP authenticator code
+                  6-digit verification code
                 </label>
                 <input
                   id="mfa-totp-code"
@@ -314,7 +314,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            {error && <p className="field-error-text">{error}</p>}
+            {error && <p role="alert" className="field-error-text">{error}</p>}
 
             <button type="submit" className="btn btn-primary" disabled={busy || !isSupabaseConfigured}>
               <KeyRound size={15} aria-hidden="true" />
@@ -325,7 +325,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 : mfaFactorId
                 ? 'Verify 2FA & sign in'
                 : tab === 'signup'
-                ? 'Create verified account'
+                ? 'Create account'
                 : tab === 'forgot'
                 ? 'Send reset link'
                 : 'Sign in'}

@@ -1638,17 +1638,21 @@ export const App: React.FC = () => {
   const unreadCount = state.notifications.filter((n) => !n.read).length;
   const currentAppRoute: AppRoute = route === '/app/calendar' ? '/app/planner' : route.startsWith('/app') ? route : '/app/overview';
   const page = APP_NAV_ITEMS.find(item => item.route === currentAppRoute) ?? APP_NAV_ITEMS[0];
+  const dialogOpen = cmdkOpen || authModalOpen || txModalOpen || accountModalOpen ||
+    reconcileAccount !== null || docModalOpen || goalModalOpen || onboardingOpen ||
+    csvImportOpen || sipModalOpen || corpActionModalOpen || tradeModalState.open ||
+    billModalOpen || alertModalSymbol !== null;
   const collapsed = !compact && state.settings.sidebarCollapsed;
 
   return (
     <div className="app-shell">
       {/* Collapsible Desktop Sidebar & Mobile Drawer */}
-      <a className="skip-main" href="#workspace-main">Skip to content</a>
+      <a inert={dialogOpen || mobileNavOpen} className="skip-main" href="#workspace-main">Skip to content</a>
       {mobileNavOpen && <div className="drawer-shade" onClick={() => setMobileNavOpen(false)} />}
       <aside
         ref={drawer}
         id="workspace-menu"
-        inert={compact && !mobileNavOpen}
+        inert={dialogOpen || (compact && !mobileNavOpen)}
         className={`sidebar ${collapsed ? 'collapsed' : ''} ${
           mobileNavOpen ? 'mobile-open' : ''
         }`}
@@ -1660,7 +1664,7 @@ export const App: React.FC = () => {
             <div className="brand-copy">
               <div className="brand-name">Meridian</div>
               <div className="brand-sub">
-                {session.accountMode === 'demo' ? 'Demo Sandbox' : 'Verified Ledger'}
+                {session.accountMode === 'demo' ? 'Demo Sandbox' : 'Personal finance'}
               </div>
             </div>
           </div>
@@ -1770,7 +1774,7 @@ export const App: React.FC = () => {
       </aside>
 
       {/* Main Content Area */}
-      <div className="main-area" inert={mobileNavOpen}>
+      <div className="main-area" inert={dialogOpen || mobileNavOpen}>
         {session.accountMode === 'demo' && (
           <div className="demo-banner">
             <span>
@@ -2141,7 +2145,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {(currentAppRoute === '/app/calendar' || currentAppRoute === '/app/planner') && (
+          {currentAppRoute === '/app/planner' && (
             <CalendarView
               accounts={state.accounts}
               transactions={state.transactions}
@@ -2327,7 +2331,7 @@ export const App: React.FC = () => {
       />
 
       <TransactionModal
-        open={txModalOpen}
+        open={txModalOpen && !accountModalOpen}
         onClose={() => {
           setTxModalOpen(false);
           setEditingTx(null);

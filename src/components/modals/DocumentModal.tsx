@@ -166,11 +166,11 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
             type="file"
             accept=".pdf,.csv,.png,.jpg,.jpeg,.webp,.txt"
             onChange={(e) => void handleFileChange(e)}
-            style={{ display: 'none' }}
+            className="file-picker"
           />
         </label>
 
-        {error && <p className="field-error-text">{error}</p>}
+        {error && <p role="alert" className="field-error-text">{error}</p>}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>

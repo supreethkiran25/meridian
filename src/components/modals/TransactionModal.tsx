@@ -158,7 +158,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       open={open}
       onClose={onClose}
       title={editingTransaction ? 'Edit transaction' : 'New transaction'}
-      subtitle="Updates account balances, monthly budgets, and offline sync queue."
+      subtitle="Record money you received, spent or moved between accounts."
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="segmented" style={{ alignSelf: 'flex-start' }}>
@@ -339,7 +339,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </label>
         )}
 
-        {error && <p className="field-error-text">{error}</p>}
+        {error && <p role="alert" className="field-error-text">{error}</p>}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>

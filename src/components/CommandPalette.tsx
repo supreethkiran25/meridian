@@ -198,9 +198,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   }}
                 >
                   <span>{r.label}</span>
-                  <span style={{ fontSize: 12, color: 'var(--text-3)', marginLeft: 'auto' }}>
-                    {r.hint}
-                  </span>
+                  <span className="result-hint">{r.hint}</span>
                   <ArrowRight size={13} color="var(--text-3)" />
                 </button>
               ))}

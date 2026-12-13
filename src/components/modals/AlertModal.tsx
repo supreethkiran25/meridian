@@ -117,7 +117,7 @@ export const AlertModal: React.FC<AlertModalProps> = ({
           </div>
         </div>
 
-        {error && <p className="field-error-text">{error}</p>}
+        {error && <p role="alert" className="field-error-text">{error}</p>}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>

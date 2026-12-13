@@ -111,7 +111,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
               <Upload size={15} aria-hidden="true" />
               Choose CSV file
-              <input type="file" accept=".csv,text/csv" onChange={(e) => void handleFile(e)} style={{ display: 'none' }} />
+              <input type="file" accept=".csv,text/csv" onChange={(e) => void handleFile(e)} className="file-picker" />
             </label>
           </div>
         </div>

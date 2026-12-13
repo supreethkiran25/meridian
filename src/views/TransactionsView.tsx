@@ -224,7 +224,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           <select
             className="select"
             style={{ width: 'auto' }}
-            value={selectedMonth}
+            aria-label="Filter by month" value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
           >
             <option value="all">All months</option>
@@ -238,7 +238,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           <select
             className="select"
             style={{ width: 'auto' }}
-            value={accountFilter}
+            aria-label="Filter by account" value={accountFilter}
             onChange={(e) => setAccountFilter(e.target.value)}
           >
             <option value="all">All accounts</option>

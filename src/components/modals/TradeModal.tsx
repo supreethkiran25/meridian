@@ -161,7 +161,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
       open={open}
       onClose={onClose}
       title="Log investment trade"
-      subtitle="Supports Equities, ETFs, Mutual Funds, Gold, Fixed Income, and Crypto."
+      subtitle="Record a purchase or sale you already made. This won’t place an order."
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
         <div className="segmented" style={{ alignSelf: 'flex-start' }}>
@@ -170,14 +170,14 @@ export const TradeModal: React.FC<TradeModalProps> = ({
             className={`segmented-btn ${side === 'buy' ? 'active' : ''}`}
             onClick={() => setSide('buy')}
           >
-            Buy position
+            Buy
           </button>
           <button
             type="button"
             className={`segmented-btn ${side === 'sell' ? 'active' : ''}`}
             onClick={() => setSide('sell')}
           >
-            Sell position
+            Sell
           </button>
         </div>
 
@@ -205,7 +205,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
 
           <div className="field">
             <label className="field-label" htmlFor="trade-class">
-              Asset class
+              Investment type
             </label>
             <select
               id="trade-class"
@@ -247,7 +247,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
 
           <div className="field">
             <label className="field-label" htmlFor="trade-price">
-              Fill price / NAV (INR ₹)
+              Price per unit (INR ₹)
             </label>
             <input
               id="trade-price"
@@ -279,7 +279,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
 
           <div className="field">
             <label className="field-label" htmlFor="trade-account">
-              Settlement account
+              Payment account
             </label>
             <select
               id="trade-account"
@@ -331,7 +331,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
           />
         </div>
 
-        {error && <p className="field-error-text">{error}</p>}
+        {error && <p role="alert" className="field-error-text">{error}</p>}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>

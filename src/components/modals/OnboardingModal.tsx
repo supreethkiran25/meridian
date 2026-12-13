@@ -93,7 +93,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       open={open}
       onClose={onClose}
       title="Personalize your Meridian profile"
-      subtitle="Adapts allocation rules and buckets to your income pattern. Editable anytime."
+      subtitle="We’ll use your income and expenses to suggest a spending plan. You can change it later."
     >
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
         <div className="field">

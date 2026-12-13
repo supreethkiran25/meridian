@@ -216,7 +216,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))',
                 gap: 10,
                 padding: '12px',
                 borderRadius: 10,

@@ -239,7 +239,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {notice && (
             <p style={{ fontSize: 12.5, color: 'var(--positive)' }}>{notice}</p>
           )}
-          {error && <p className="field-error-text">{error}</p>}
+          {error && <p role="alert" className="field-error-text">{error}</p>}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>

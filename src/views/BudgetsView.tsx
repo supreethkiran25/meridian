@@ -204,7 +204,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
                             min="1"
                             className="input tabular"
                             style={{ width: 100, minHeight: 32 }}
-                            value={budgetDraft}
+                            aria-label="Monthly budget limit" value={budgetDraft}
                             onChange={(e) => setBudgetDraft(e.target.value)}
                           />
                           <button
@@ -280,13 +280,13 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
                   borderBottom: '1px solid var(--hairline)',
                   background: 'var(--bg)',
                   display: 'grid',
-                  gridTemplateColumns: '1.1fr 0.7fr 0.7fr 0.8fr auto',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))',
                   gap: 8,
                 }}
               >
                 <input
                   className="input"
-                  placeholder="Merchant"
+                  aria-label="Subscription name" placeholder="Merchant"
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
                   required
@@ -296,12 +296,14 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
                   min="1"
                   className="input tabular"
                   placeholder="Amount"
+                  aria-label="Subscription amount"
                   value={subAmt}
                   onChange={(e) => setSubAmt(e.target.value)}
                   required
                 />
                 <select
                   className="select"
+                  aria-label="Billing frequency"
                   value={subCadence}
                   onChange={(e) => setSubCadence(e.target.value as SubscriptionItem['cadence'])}
                 >

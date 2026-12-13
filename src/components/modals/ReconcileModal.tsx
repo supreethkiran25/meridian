@@ -67,7 +67,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             background: 'var(--bg)',
             border: '1px solid var(--hairline)',
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))',
             gap: 10,
             fontSize: 13,
           }}
