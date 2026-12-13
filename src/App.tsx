@@ -298,7 +298,7 @@ export const App: React.FC = () => {
       }
       setStateOwnerKey(ownerKey);
       setState(hydrated);
-      if (!loaded.profile?.onboardingCompleted) {
+      if (!loaded.profile?.onboardingCompleted && localStorage.getItem(`meridian_ob_${activeSession.userId}`) !== '1') {
         setOnboardingOpen(true);
       }
 
@@ -1872,9 +1872,7 @@ export const App: React.FC = () => {
 
         <header className="mobile-only-shell mobile-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 13 }} aria-hidden="true">
-              M
-            </div>
+            <img src="/meridian.svg" alt="Meridian" width={30} height={30} style={{ borderRadius: 8, flexShrink: 0 }} />
             <span className="mobile-topbar-title">{page.label}</span>
           </div>
           <div className="mobile-topbar-actions">
@@ -2557,6 +2555,9 @@ export const App: React.FC = () => {
         open={onboardingOpen}
         onClose={() => {
           setOnboardingOpen(false);
+          try {
+            localStorage.setItem(`meridian_ob_${session.userId}`, '1');
+          } catch {}
           setState((prev) =>
             prev
               ? {
@@ -2584,9 +2585,12 @@ export const App: React.FC = () => {
         }}
         existingProfile={state.profile}
         currency={state.settings.currency}
-        onSaveProfile={(profile) =>
-          setState((prev) => (prev ? { ...prev, profile } : prev))
-        }
+        onSaveProfile={(profile) => {
+          try {
+            localStorage.setItem(`meridian_ob_${session.userId}`, '1');
+          } catch {}
+          setState((prev) => (prev ? { ...prev, profile } : prev));
+        }}
       />
 
       <CsvImportModal
