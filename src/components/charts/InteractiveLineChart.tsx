@@ -61,9 +61,15 @@ export const InteractiveLineChart: React.FC<InteractiveLineChartProps> = ({
     points.length === 1 ? padLeft + plotW / 2 : padLeft + (idx / (points.length - 1)) * plotW;
   const getY = (val: number) => padTop + (1 - (val - minVal) / (maxVal - minVal)) * plotH;
 
-  const primaryPath = points
-    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${getX(idx).toFixed(1)} ${getY(p.value).toFixed(1)}`)
-    .join(' ');
+  const primaryPath = points.reduce((acc, p, idx) => {
+    const x = getX(idx);
+    const y = getY(p.value);
+    if (idx === 0) return `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+    const prevX = getX(idx - 1);
+    const prevY = getY(points[idx - 1].value);
+    const cx = ((prevX + x) / 2).toFixed(1);
+    return `${acc} C ${cx} ${prevY.toFixed(1)}, ${cx} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+  }, '');
 
   const areaPath = `${primaryPath} L ${getX(points.length - 1).toFixed(1)} ${(padTop + plotH).toFixed(
     1

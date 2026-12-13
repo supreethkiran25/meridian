@@ -8,6 +8,12 @@ import type {
   PersistedLedgerState,
   SyncQueueItem,
 } from '../types/finance.ts';
+import {
+  fromDbAccount,
+  fromDbTransaction,
+  toDbAccount,
+  toDbTransaction,
+} from './dbMappers.ts';
 import { getSupabaseClient } from './supabaseClient.ts';
 
 const DB_NAME = 'MeridianProdDB_v5';
@@ -228,6 +234,27 @@ export function enqueueSync(
   ];
 }
 
+export async function pullRemoteLedgerState(userId: string): Promise<{
+  accounts: PersistedLedgerState['accounts'];
+  transactions: PersistedLedgerState['transactions'];
+} | null> {
+  const sb = getSupabaseClient();
+  if (!sb) return null;
+
+  const [accRes, txRes] = await Promise.all([
+    sb.from('financial_accounts').select('*').eq('user_id', userId),
+    sb.from('transactions').select('*').eq('user_id', userId),
+  ]);
+  if (accRes.error || txRes.error) return null;
+
+  const accounts = (accRes.data ?? []).map(fromDbAccount);
+  const accMap = new Map(accounts.map((a) => [a.id, `${a.name} •${a.mask}`]));
+  const transactions = (txRes.data ?? []).map((row) =>
+    fromDbTransaction(row, accMap.get(row.account_id) ?? 'Account')
+  );
+  return { accounts, transactions };
+}
+
 export async function flushOfflineSyncQueue(
   userId: string,
   accountMode: AccountMode,
@@ -296,53 +323,16 @@ export async function flushOfflineSyncQueue(
     if (profErr) throw profErr;
 
     if (state.accounts.length > 0) {
-      const { error } = await sb.from('financial_accounts').upsert(
-        state.accounts.map((a) => ({
-          id: a.id,
-          user_id: userId,
-          name: a.name,
-          institution: a.institution,
-          account_type: a.type,
-          mask: a.mask,
-          balance: a.balance,
-          credit_limit: a.creditLimit ?? null,
-          apr: a.apr ?? null,
-          due_day: a.dueDay ?? null,
-          emi_amount: a.emiAmount ?? null,
-          remaining_emis: a.remainingEmis ?? null,
-          version: a.version,
-          last_reconciled_at: a.lastReconciledAt
-            ? new Date(a.lastReconciledAt).toISOString()
-            : null,
-          last_reconciled_balance: a.lastReconciledBalance ?? null,
-          updated_at: new Date(a.updatedAt).toISOString(),
-        }))
-      );
+      const { error } = await sb
+        .from('financial_accounts')
+        .upsert(state.accounts.map((a) => toDbAccount(a, userId)));
       if (error) throw error;
     }
 
     if (state.transactions.length > 0) {
-      const { error } = await sb.from('transactions').upsert(
-        state.transactions.map((t) => ({
-          id: t.id,
-          user_id: userId,
-          account_id: t.accountId,
-          to_account_id: t.toAccountId ?? null,
-          title: t.title,
-          amount: t.amount,
-          tx_type: t.type,
-          category: t.category,
-          tx_date: t.date,
-          notes: t.notes ?? null,
-          bill_id: t.billId ?? null,
-          goal_id: t.goalId ?? null,
-          is_refund: Boolean(t.isRefund),
-          external_hash: t.externalHash ?? null,
-          idempotency_key: t.idempotencyKey ?? t.id,
-          version: t.version,
-          updated_at: new Date(t.updatedAt).toISOString(),
-        }))
-      );
+      const { error } = await sb
+        .from('transactions')
+        .upsert(state.transactions.map((t) => toDbTransaction(t, userId)));
       if (error) throw error;
     }
 

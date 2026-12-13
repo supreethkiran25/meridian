@@ -7,6 +7,7 @@ import { applyTransactionToBuckets, closeFinancialPeriod, recordUnallocatedIncom
 import { categorizeTransaction, createRuleFromCorrection } from '../src/utils/categorization.ts';
 import { fetchQuote } from '../src/services/marketApi.ts';
 import { captureAppError, redactSensitiveText } from '../src/services/monitoring.ts';
+import { fromDbAccount, fromDbTransaction, toDbAccount, toDbTransaction } from '../src/services/dbMappers.ts';
 import { enqueueSync, normalizeLoadedState } from '../src/services/storage.ts';
 import type {
   BudgetCategory,
@@ -672,4 +673,44 @@ test('Phase H: Automation engine executes WHEN->IF->THEN rules and prevents dupl
   // Second run on same transaction must be a no-op
   const second = evaluateAutomationRules(tx, rules, executed, 'expense_recorded');
   assert.equal(second.matchedRuleIds.length, 0);
+});
+
+test('dbMappers: toDbAccount/fromDbAccount and toDbTransaction/fromDbTransaction map schema columns cleanly', () => {
+  const acc: FinancialAccount = {
+    id: 'acc-map-1',
+    name: 'HDFC',
+    institution: 'HDFC Bank',
+    type: 'savings',
+    mask: '4812',
+    openingBalance: 10000,
+    balance: 14000,
+    version: 2,
+    updatedAt: 1797200000000,
+  };
+  const dbAcc = toDbAccount(acc, 'user-1');
+  assert.equal(dbAcc.account_type, 'savings');
+  assert.equal((dbAcc as Record<string, unknown>).type, undefined);
+  const roundAcc = fromDbAccount({ ...dbAcc, is_archived: false, updated_at: new Date(acc.updatedAt).toISOString(), last_reconciled_at: null, last_reconciled_balance: null, credit_limit: null, apr: null, due_day: null, emi_amount: null, remaining_emis: null });
+  assert.equal(roundAcc.type, 'savings');
+  assert.equal(roundAcc.balance, 14000);
+
+  const tx: Transaction = {
+    id: 'tx-map-1',
+    title: 'Salary',
+    amount: 5000,
+    type: 'income',
+    category: 'Salary',
+    date: '2026-12-14',
+    accountId: 'acc-map-1',
+    account: 'HDFC •4812',
+    version: 1,
+    updatedAt: 1797200000000,
+  };
+  const dbTx = toDbTransaction(tx, 'user-1');
+  assert.equal(dbTx.tx_type, 'income');
+  assert.equal(dbTx.tx_date, '2026-12-14');
+  assert.equal((dbTx as Record<string, unknown>).account, undefined);
+  const roundTx = fromDbTransaction({ ...dbTx, updated_at: new Date(tx.updatedAt).toISOString(), to_account_id: null, notes: null, bill_id: null, goal_id: null, is_refund: false, external_hash: null, idempotency_key: null }, 'HDFC •4812');
+  assert.equal(roundTx.type, 'income');
+  assert.equal(roundTx.date, '2026-12-14');
 });
