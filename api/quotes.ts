@@ -1,4 +1,4 @@
-import { resolveServerQuote } from '../server/marketService.ts';
+import { resolveServerQuote } from '../server/marketService';
 
 interface VercelReq {
   query?: Record<string, string | string[] | undefined>;
@@ -22,13 +22,22 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const rawProvider = req.query?.provider;
   const provider = Array.isArray(rawProvider) ? rawProvider[0] : rawProvider;
 
-  const payload = await resolveServerQuote({
-    symbol,
-    schemeCode,
-    provider,
-    env: process.env,
-  });
+  try {
+    const payload = await resolveServerQuote({
+      symbol,
+      schemeCode,
+      provider,
+      env: process.env,
+    });
 
-  res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
-  res.status(200).json(payload);
+    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
+    res.status(200).json(payload);
+  } catch {
+    res.status(502).json({
+      symbol: symbol.trim().toUpperCase(),
+      source: 'unavailable',
+      latencyState: 'unavailable',
+      error: 'Market data upstream error',
+    });
+  }
 }
