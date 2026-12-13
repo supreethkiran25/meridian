@@ -57,6 +57,7 @@ import {
   enqueueSync,
   flushOfflineSyncQueue,
   loadPersistedState,
+  pullRemoteLedgerState,
   resetPersistedState,
   savePersistedState,
 } from './services/storage';
@@ -274,8 +275,19 @@ export const App: React.FC = () => {
         activeSession.userId,
         activeSession.accountMode
       );
+      let hydrated = loaded;
+      if (activeSession.accountMode === 'real' && loaded.syncQueue.length === 0) {
+        const remote = await pullRemoteLedgerState(activeSession.userId);
+        if (remote && (remote.accounts.length > 0 || remote.transactions.length > 0)) {
+          hydrated = {
+            ...loaded,
+            accounts: remote.accounts,
+            transactions: remote.transactions,
+          };
+        }
+      }
       setStateOwnerKey(ownerKey);
-      setState(loaded);
+      setState(hydrated);
       if (!loaded.profile?.onboardingCompleted) {
         setOnboardingOpen(true);
       }
@@ -1840,7 +1852,7 @@ export const App: React.FC = () => {
               style={{ color: 'inherit', padding: '2px 8px' }}
               onClick={() => setAuthModalOpen(true)}
             >
-              Sign in with Supabase Auth →
+              Sign in
             </button>
           </div>
         )}
