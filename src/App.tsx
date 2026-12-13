@@ -104,9 +104,15 @@ import {
 } from './utils/automationEngine';
 import { createRuleFromCorrection } from './utils/categorization';
 import { useAppRouter } from './utils/router';
+import { useIsMobile } from './utils/useIsMobile';
 import { AuthScreen } from './views/AuthScreen';
 import { MarketingView } from './views/MarketingView';
 
+const MobileOverviewView = lazy(() => import('./views/mobile/MobileOverviewView').then((m) => ({ default: m.MobileOverviewView })));
+const MobileTransactionsView = lazy(() => import('./views/mobile/MobileTransactionsView').then((m) => ({ default: m.MobileTransactionsView })));
+const MobileMoneyPlanView = lazy(() => import('./views/mobile/MobileMoneyPlanView').then((m) => ({ default: m.MobileMoneyPlanView })));
+const MobilePortfolioView = lazy(() => import('./views/mobile/MobilePortfolioView').then((m) => ({ default: m.MobilePortfolioView })));
+const MobileYouView = lazy(() => import('./views/MobileYouView').then((m) => ({ default: m.MobileYouView })));
 const AccountsView = lazy(() => import('./views/AccountsView').then((m) => ({ default: m.AccountsView })));
 const AdminView = lazy(() => import('./views/AdminView').then((m) => ({ default: m.AdminView })));
 const AutomationsView = lazy(() => import('./views/AutomationsView').then((m) => ({ default: m.AutomationsView })));
@@ -220,6 +226,7 @@ function applyTxBalanceDelta(
 
 export const App: React.FC = () => {
   const { route, navigate } = useAppRouter();
+  const isMobile = useIsMobile();
   const [sessionChecked, setSessionChecked] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [state, setState] = useState<PersistedLedgerState | null>(null);
@@ -2022,6 +2029,28 @@ export const App: React.FC = () => {
           ) : <p className="page-hint" role="status">{page.hint}</p>}
           <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-2)' }}>Loading workspace view…</div>}>
           {currentAppRoute === '/app/overview' && (
+            isMobile ? (
+              <MobileOverviewView
+                accounts={state.accounts}
+                transactions={state.transactions}
+                buckets={state.virtualBuckets ?? []}
+                bills={state.bills}
+                portfolio={portfolio}
+                currency={state.settings.currency}
+                privacyMode={state.settings.privacyMode}
+                currentMonthKey={currentMonthKey}
+                onNavigate={navigate}
+                onOpenAddTransaction={() => {
+                  setEditingTx(null);
+                  setTxModalOpen(true);
+                }}
+                onOpenImportCsv={() => setCsvImportOpen(true)}
+                onEditTransaction={(tx) => {
+                  setEditingTx(tx);
+                  setTxModalOpen(true);
+                }}
+              />
+            ) : (
             <OverviewView
               accounts={state.accounts}
               transactions={state.transactions}
@@ -2052,6 +2081,7 @@ export const App: React.FC = () => {
               onOpenTrade={() => setTradeModalState({ open: true, side: 'buy' })}
               onMarkBillPaid={handleMarkBillPaid}
             />
+            )
           )}
 
           {currentAppRoute === '/app/inbox' && (
@@ -2113,6 +2143,21 @@ export const App: React.FC = () => {
           )}
 
           {currentAppRoute === '/app/transactions' && (
+            isMobile ? (
+              <MobileTransactionsView
+                transactions={state.transactions}
+                currency={state.settings.currency}
+                privacyMode={state.settings.privacyMode}
+                onOpenAddTransaction={() => {
+                  setEditingTx(null);
+                  setTxModalOpen(true);
+                }}
+                onEditTransaction={(tx) => {
+                  setEditingTx(tx);
+                  setTxModalOpen(true);
+                }}
+              />
+            ) : (
             <TransactionsView
               transactions={state.transactions}
               accounts={state.accounts}
@@ -2138,6 +2183,7 @@ export const App: React.FC = () => {
               onOpenAddDocument={() => setDocModalOpen(true)}
               onDeleteDocument={handleDeleteDocument}
             />
+            )
           )}
 
           {currentAppRoute === '/app/accounts' && (
@@ -2177,6 +2223,18 @@ export const App: React.FC = () => {
           )}
 
           {currentAppRoute === '/app/investments' && (
+            isMobile ? (
+              <MobilePortfolioView
+                portfolio={portfolio}
+                portfolioXirr={portfolioXirr}
+                quotes={quotes}
+                currency={state.settings.currency}
+                privacyMode={state.settings.privacyMode}
+                isRefreshing={isRefreshingQuotes}
+                onRefreshQuotes={() => void refreshAllQuotes()}
+                onOpenTrade={(symbol) => setTradeModalState({ open: true, symbol, side: 'buy' })}
+              />
+            ) : (
             <PortfolioView
               portfolio={portfolio}
               portfolioXirr={portfolioXirr}
@@ -2206,6 +2264,7 @@ export const App: React.FC = () => {
               onToggleSip={handleToggleSip}
               onOpenCorporateAction={() => setCorpActionModalOpen(true)}
             />
+            )
           )}
 
           {currentAppRoute === '/app/goals' && (
@@ -2237,6 +2296,15 @@ export const App: React.FC = () => {
           )}
 
           {currentAppRoute === '/app/money-plan' && (
+            isMobile ? (
+              <MobileMoneyPlanView
+                buckets={state.virtualBuckets ?? []}
+                unallocatedIncome={state.allocationPlan?.unallocatedIncome ?? 0}
+                currency={state.settings.currency}
+                privacyMode={state.settings.privacyMode}
+                onAutoAllocate={() => navigate('/app/money-plan')}
+              />
+            ) : (
             <MoneyPlanView
               buckets={state.virtualBuckets ?? []}
               unallocatedIncome={state.allocationPlan?.unallocatedIncome ?? 0}
@@ -2292,6 +2360,7 @@ export const App: React.FC = () => {
                 setState((prev) => (prev ? closeFinancialPeriod(prev) : prev))
               }
             />
+            )
           )}
 
           {currentAppRoute === '/app/reports' && (
@@ -2309,6 +2378,34 @@ export const App: React.FC = () => {
           )}
 
           {currentAppRoute === '/app/settings' && (
+            isMobile ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <MobileYouView
+                  session={session}
+                  activeWorkspaceId={state.activeWorkspaceId ?? 'ws-personal'}
+                  onChangeWorkspace={(wsId) =>
+                    setState((prev) => (prev ? { ...prev, activeWorkspaceId: wsId } : prev))
+                  }
+                  onNavigate={navigate}
+                />
+                <SettingsView
+                  session={session}
+                  settings={state.settings}
+                  notificationPrefs={state.notificationPrefs}
+                  notifications={state.notifications}
+                  fullState={state}
+                  isSyncing={isSyncing}
+                  onNavigate={navigate}
+                  onUpdateSettings={handleUpdateSettings}
+                  onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
+                  onSendTestNotification={handleSendTestNotification}
+                  onFlushSync={() => void handleFlushSync()}
+                  onResetWorkspace={handleResetWorkspace}
+                  onDeleteAccountData={handleDeleteAccountData}
+                  onSignOut={() => void handleSignOut()}
+                />
+              </div>
+            ) : (
             <SettingsView
               session={session}
               settings={state.settings}
@@ -2325,6 +2422,7 @@ export const App: React.FC = () => {
               onDeleteAccountData={handleDeleteAccountData}
               onSignOut={() => void handleSignOut()}
             />
+            )
           )}
           </Suspense>
         </main>
